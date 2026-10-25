@@ -1,7 +1,7 @@
 # Action groups, separators, and hidden actions for apps with many actions
 
 - **Date:** 2026-10-25
-- **Status:** discussion
+- **Status:** considering
 
 ## Context
 
@@ -184,43 +184,79 @@ than clicked by the user, and they do not need a button on the card.
   Add separator). A splitter between the action tree and the selected entry's
   fields lets the user enlarge the tree.
 
-## Open questions
+- 2026-10-25: MCP shape, split by purpose (option 3 below, proposed by the agent
+  and chosen by the user). `list_apps`, used to pick something to run, returns only
+  actions, each with `path` and `visible`. `get_app`, used before editing, mirrors
+  `app.json` with the full typed list (actions, folders, separators). `set_action`
+  creates or updates all three types (`type` defaults to `action`); folders are
+  addressed by `path`, separators by `path` + `index`. `delete_action` takes an
+  action `id`, a folder `path`, or a separator `path` + `index`. `run_action` on a
+  folder or separator is rejected with a clear error. Reason: run-oriented callers
+  never see folders or separators, editing callers see exactly what is stored, and
+  the tool count stays the same; agents read tool schemas fresh each session and
+  RunBay is in alpha, so changing `get_app` is cheap now.
 
-- **Mixed folders** (follows from the visibility decision): when one entry inside
-  a folder is turned off, the folder's eye turns off. Read literally, the folder is
-  then hidden on the card, and so are its other entries that are still on, which
-  makes them unreachable. Proposal: treat the folder eye as a summary of its
-  contents, like a tree checkbox. All on = `visibility`; all off =
+- 2026-10-25: agent run warning. Whenever the user starts any action of an app
+  while at least one agent-started run of that app is active, RunBay first warns
+  that an agent is running a script in that app. Its Stop choice stops every
+  active run of that app (agent and user runs), then starts the user's action.
+- 2026-10-25: the expanded/collapsed state of folders is remembered per app.
+- 2026-10-25: the tree has no connector lines, like Explorer; depth is shown only
+  by indentation. Reason: the user prefers the Explorer look, and Material 3
+  (including M3 Expressive) defines no tree component or connector-line style;
+  M3 lists express hierarchy through indentation, spacing, and state layers.
+
+- 2026-10-25: mixed folders (proposed by the agent, accepted by the user):
+  read literally, turning off one entry turns off its folder's eye, which would
+  hide the folder on the card together with entries that are still on. Instead,
+  the folder eye is a summary of its contents, like a tree checkbox. All on = `visibility`; all off =
   `visibility_off`; mixed = a third, indeterminate look (e.g. `visibility` drawn
   dimmed with a dot). The card shows a folder when at least one entry inside it is
   visible, and shows only its visible entries. Clicking a folder eye that is all on
   hides everything inside; clicking it when off or mixed shows everything. The
   folder's own `visible` field then only matters for an empty folder.
-- **Folders in More**: proposal: the More popup shows the Explorer-style tree
-  (expand in place, same rows as the editor tree) rather than cascading
-  submenus, because cascading menus run out of room in the narrow Compact window
-  and with deep paths. Top-level actions that do not fit the icon bar appear at
-  the top of the same tree.
-- **Tree row size** (proposal): 36 px rows, so a 32 px Run button fits with the
+- 2026-10-25: tree row size (proposed by the agent, accepted by the user):
+  36 px rows, so a 32 px Run button fits with the
   M3 state layer; 20 px indent per level; a 20 px chevron slot and a 20 px icon
   with 8 px gaps, so a child's chevron sits under its parent's icon as in
   Explorer. Rows use the M3 menu item shape and color roles (§12).
-- **Running marker for hidden actions** (proposal): in Full, Compact, and Icon,
+- 2026-10-25: running marker for hidden actions (proposed by the agent, accepted by the user):
+  in Full, Compact, and Icon,
   the card shows a small chip next to its Stop icon while hidden actions run:
   `visibility_off` plus the count, in the tertiary color when any of them was
   started by an agent (primary otherwise). Its tooltip lists the running hidden
   actions with their agent names; clicking it opens that run's output (in
   Compact, the app's output popup). The same chip also covers visible actions
   inside folders, so a run inside a closed More menu is not missed.
-- **Agent run warning**: does it apply to every user start while any agent run of
-  the same app is active, or only when the same action is running? Does *Stop* stop
-  only the agent's runs or all of the app's active runs?
-- **Expanded state and connector lines**: is the expanded state of folders
-  remembered per app (editor and More separately)? Explorer shows no connector
-  lines; keep it that way?
-- **MCP shape** (under discussion, see the options below).
+- 2026-10-25: agent run warning choices (proposed by the agent, accepted by the user):
+  *Stop and run* (stops all of the app's runs, then starts),
+  *Run in parallel*, and *Cancel*, shown regardless of the action's `whenRunning`
+  rule; when no agent run is active, `whenRunning` applies as today (§5.2).
+- 2026-10-25: the More popup shows the Explorer-style tree (expand in place, the
+  same rows as the editor tree), not cascading submenus. The user asked whether a
+  tree gets crowded with many items; the agent compared it with cascading submenus
+  and a drill-down menu (one level at a time with a Back row) and kept the tree,
+  with these rules against crowding (accepted by the user's delegation):
+  - Folders start collapsed, so a new popup only shows the top level, as compact
+    as a drill-down menu; the remembered expanded state is the user's choice.
+  - A folder row shows the number of visible actions inside it and the running
+    marker when any action inside it runs, so collapsed folders still signal
+    activity.
+  - The popup has a maximum height (the window's available height) and scrolls
+    inside; the expanded folder's rows are scrolled into view.
+  - When the app has more than 15 visible entries, a filter field at the top
+    narrows the tree to matching actions and their folders.
+  Reason: cascading submenus need precise hovering through every level and run
+  out of width in the 360 px Compact window; a drill-down menu hides activity in
+  other folders and loses the overview. With collapsed folders, counts, and the
+  filter, the tree is as calm as either while keeping one consistent model with
+  the editor.
 
-### MCP options
+## Open questions
+
+- None at the moment; the idea is ready for a plan once the user asks for one.
+
+## MCP options considered (decided 2026-10-25: option 3)
 
 Every entry can already be identified: actions by `id`, folders by `path`, and
 separators by `path` + `index` (indexes are unique within a folder).
@@ -235,7 +271,7 @@ separators by `path` + `index` (indexes are unique within a folder).
    scripts that read `actions` keep working; new tools `set_folder` /
    `delete_folder` and `set_separator` / `delete_separator`. More tools, and the
    result no longer looks like the file.
-3. **Split by purpose** (recommended): `list_apps`, used to pick something to
+3. **Split by purpose** (chosen): `list_apps`, used to pick something to
    run, returns only actions with `path` and `visible`; `get_app`, used before
    editing, mirrors `app.json` with the full typed list. `set_action` handles all
    three types (`type` defaults to `action`), and `delete_action` takes an `id`
