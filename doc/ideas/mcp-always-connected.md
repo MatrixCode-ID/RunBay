@@ -1,7 +1,8 @@
 # Keep agents connected to RunBay
 
 - **Date:** 2026-10-24
-- **Status:** considering
+- **Status:** planned
+- **Plan:** [action-groups-single-use-and-agent-connection](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md)
 
 ## Context
 
@@ -113,6 +114,13 @@ keeps that file locked, so its deletion on the next startup can fail.
   shown with the Copy MCP setup instructions. Reason: users of the Claude desktop
   app's Code tab or the Codex desktop app often have no CLI on PATH, and one click
   should still work.
+- 2026-10-25: with the pass-through bridge, the GUI writes its tool list to a
+  cache file in `data/meta/`; the bridge answers `initialize` and `tools/list` from
+  that cache, so RunBay still starts only when the first tool is called (no cache
+  on a fresh install → RunBay starts right away). Bridges of protocol 1 stay
+  supported by the GUI, so this update itself does not disconnect agents.
+- 2026-10-25: promoted to a plan together with the other two ideas, at the
+  user's request (one plan for all three).
 
 ## Open questions
 

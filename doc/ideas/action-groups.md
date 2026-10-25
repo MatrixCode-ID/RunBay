@@ -1,7 +1,8 @@
 # Action groups, separators, and hidden actions for apps with many actions
 
 - **Date:** 2026-10-25
-- **Status:** considering
+- **Status:** planned
+- **Plan:** [action-groups-single-use-and-agent-connection](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md)
 
 ## Context
 
@@ -251,6 +252,10 @@ than clicked by the user, and they do not need a button on the card.
   other folders and loses the overview. With collapsed folders, counts, and the
   filter, the tree is as calm as either while keeping one consistent model with
   the editor.
+- 2026-10-25: top-level separators appear on the card's icon bar as a thin
+  vertical line in an 8 px slot; in trees and More they are horizontal lines.
+- 2026-10-25: promoted to a plan together with the other two ideas, at the
+  user's request (one plan for all three).
 
 ## Open questions
 
