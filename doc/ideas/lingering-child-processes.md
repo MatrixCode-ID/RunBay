@@ -33,6 +33,28 @@ user's build action that links with MSVC can hit the same problem.
 
 - None yet.
 
+## Reusable emulators and Stop (2026-10-26)
+
+A mobile client action started an Android emulator with Start-Process. Because
+the emulator inherited the action's job, stopping the client action also closed
+the emulator. This matches the current ownership contract rather than a failure
+of Stop. The user requested that the reusable emulator survive stopping the
+client action.
+
+The integration will launch that auxiliary emulator through the interactive
+desktop shell and reuse it over the device bridge. The emulator is then owned
+outside the client action's job. Build and client process trees remain managed;
+no change to the runner's job limits or default Stop behavior is required.
+Integration validation must stop the client action and check that the same
+emulator process remains alive. A general runner setting remains undecided.
+
+Validation of the app-side integration confirmed that a plain Shell.Application
+ShellExecute call can still launch inside the action's job. Calling ShellExecute
+on the application obtained from the desktop folder's automation object launches
+outside it. The same emulator and guest process IDs survived Stop. The device
+bridge may take a moment to reconnect after its server restarts; the integration
+must wait for an existing emulator instead of trying to boot a second instance.
+
 ## Open questions
 
 - Should leftover processes be terminated or detached when a build run ends?
