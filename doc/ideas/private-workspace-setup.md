@@ -55,6 +55,21 @@ containing spaces, and Windows PowerShell 5.1 compatibility. Actual checkout
 configuration passed in `20261026-114925-setup-workspace-f4d3`; its existing
 histories were preserved and reported for integration.
 
+## Migration result (2026-10-26)
+
+The local public development tip `e0d65cd` and the five existing private commits
+through `2378f78` were preserved in merge commit `af637c2`. RunBay action
+`20261026-115022-push-work-bench-3c26` pushed that history and setup script to
+`RunBay-Private/work-bench`. GitHub CLI verification confirmed the private tip
+and ancestry before deleting the public `work-bench` branch at the user's
+explicit request. The public repository now has only `main`, still at
+`6e68f34`; no release was published and no history was rewritten.
+
+The local checkout tracks `private/work-bench`, with default development pushes
+directed to private and the public pre-push guard installed. Temporary RunBay
+actions used for setup validation are removed after completion; fixture
+transcripts remain in the artifact folder above.
+
 ## Open questions
 
 None blocking the requested implementation.
