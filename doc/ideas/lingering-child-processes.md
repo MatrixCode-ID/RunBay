@@ -17,6 +17,22 @@ showing the build as running. Stopping `VCTIP.EXE` let the run finish as success
 The RunBay app's own actions now stop `VCTIP.EXE` instances they started, but any
 user's build action that links with MSVC can hit the same problem.
 
+### Second case: .NET compiler server (2026-10-26)
+
+A Custom test action ran `dotnet test` on a solution. The build failed and the
+script printed `Build failed with exit code: 1.`, but the run stayed `running` for
+about 14 minutes. The build had started the Roslyn compiler server
+(`VBCSCompiler.exe`, with its `conhost.exe`) as a new process, which stays alive
+for reuse after the build. Later runs of the same action finished normally because
+they reused the already running server instead of starting it inside their job.
+Stopping the run ended the whole tree, including the compiler server.
+
+A script can avoid this with `-p:UseSharedCompilation=false` or by running
+`dotnet build-server shutdown` before it exits, but users will not expect a test
+or build action to hang on a helper the SDK starts on its own. This supports a
+built-in rule for compiler servers (`VBCSCompiler.exe`, MSBuild node reuse) in
+Build and Custom runs.
+
 ## Possible directions
 
 - For Build and Custom actions, end the run when the script process exits and
