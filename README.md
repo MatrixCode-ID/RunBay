@@ -116,6 +116,20 @@ changes can be undone from the snackbar.
 
 ## Development
 
+Maintainers with access to the private repository run `scripts\setup-workspace.cmd`
+after cloning either repository. It configures `origin` for the public repository,
+`private` for the private repository, `main` tracking `origin/main`, and
+`work-bench` tracking `private/work-bench`, then switches to `work-bench`.
+Git credentials must already permit reading both repositories. Existing files and
+commits are preserved; divergent histories are reported for manual integration.
+The command never pushes, merges, resets, creates repositories, or deletes branches.
+It installs a local pre-push guard that permits only `main` on `origin` and refuses
+to overwrite an unrelated existing hook. Public and private URL overrides are
+available in the PowerShell implementation for forks and local testing.
+
+Use `git push` or `git push private work-bench` for development. Publish only
+`main` to the public `origin` as part of the release workflow.
+
 - Windows 10/11, Rust stable (edition 2024), and the MSVC build tools with the
   Windows SDK.
 - `cargo test` runs unit tests and integration tests with real PowerShell

@@ -94,6 +94,12 @@ RunBay will be published as open source under the **MIT license**.
 - The public repository `MatrixCode-ID/RunBay` (remote `origin`) holds only `main`;
   `main` tracks `origin/main`. Never push `work-bench` to `origin`.
 - Publishing: merge `work-bench` into `main`, then push `main` to `origin`.
+- Workspace setup: run `scripts\setup-workspace.cmd` in an existing checkout.
+  It configures the public/private remotes and branch tracking, selects
+  `work-bench`, and installs a local pre-push guard allowing only `main` on
+  `origin`. It never pushes, merges, resets, deletes branches, or creates
+  repositories, and preserves unrelated hooks and unknown remotes by refusing
+  conflicting configurations. See README Development (user request 2026-10-26).
 - Commit or push only when the user asks.
 - Before every commit, check the current branch. If it is `main`, switch to
   `work-bench` first (`git switch work-bench`, which carries uncommitted changes;

@@ -724,6 +724,13 @@ The runner works on its own thread; the UI only receives events through
 
 ### 14.2 GitHub releases
 
+- Maintainer checkout setup uses `scripts/setup-workspace.cmd`: `work-bench`
+  tracks the private repository through `private`, while `main` tracks the
+  public repository through `origin`. Default development pushes target
+  `private`; a local pre-push hook refuses non-main updates on `origin`.
+  Setup preserves files and commits, reports histories needing integration,
+  and performs no push, merge, reset, repository creation, or branch deletion.
+
 - Each version is a Git tag `v<version>` (e.g. `v1.0.0-alpha.1`) with a GitHub
   Release of the same name. Alpha and beta releases are marked as
   *pre-release* on GitHub; this marking is informational only and does not
