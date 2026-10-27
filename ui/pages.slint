@@ -83,7 +83,19 @@ export global EditorBridge {
     callback reload-script();
 }
 
+export struct AgentConnection {
+    name: string,
+    detail: string,
+    reconnect: bool,
+}
+
 export global SettingsBridge {
+    in-out property <[AgentConnection]> clients;
+    in-out property <bool> clients-busy;
+    in-out property <bool> connection-result-open;
+    in-out property <string> connection-result;
+    callback detect-clients();
+    callback connect-client(int);
     in-out property <int> theme-index;
     in-out property <int> console-theme-index;
     in-out property <bool> autostart;
@@ -652,6 +664,7 @@ export component SettingsPage inherits Rectangle {
         SettingsBridge.choose-data-folder();
     }
     property <int> category: 0;
+    changed category => { if category == 4 { SettingsBridge.detect-clients(); } }
     property <int> nav-focus: -1;
     property <[string]> categories: ["Appearance", "Startup & data", "Action defaults", "Updates", "Agents"];
     property <[image]> category-icons: [Icons.compact, Icons.folder, Icons.terminal, Icons.download, Icons.agent];
@@ -1172,6 +1185,26 @@ export component SettingsPage inherits Rectangle {
                                 if root.category == 4: VerticalLayout {
                                     spacing: 12px;
                                     alignment: start;
+                                    SectionTitle { text: "Connect"; }
+                                    Text {
+                                        text: SettingsBridge.clients-busy ? "Checking client configuration…" : "Register RunBay with your coding agent.";
+                                        color: Theme.on-surface-variant;
+                                        wrap: word-wrap;
+                                    }
+                                    SegmentedList {
+                                        for client[index] in SettingsBridge.clients: ListItem {
+                                            first: index == 0;
+                                            last: index == 2;
+                                            label: client.name;
+                                            hint: client.detail;
+                                            PillButton {
+                                                text: client.reconnect ? "Reconnect" : "Connect";
+                                                style: "tonal";
+                                                enabled: !SettingsBridge.clients-busy;
+                                                clicked => { SettingsBridge.connect-client(index); }
+                                            }
+                                        }
+                                    }
                                     SectionTitle {
                                         text: "MCP access";
                                     }
@@ -1219,6 +1252,24 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+}
+
+export component AgentConnectionResult inherits DialogFrame {
+    title: "Agent connection";
+    VerticalLayout {
+        spacing: 16px;
+        Text {
+            text: SettingsBridge.connection-result;
+            color: Theme.on-surface;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            PillButton { text: "Copy MCP setup"; style: "tonal"; clicked => { SettingsBridge.copy-mcp-setup(); } }
+            PillButton { text: "Close"; clicked => { SettingsBridge.connection-result-open = false; } }
         }
     }
 }

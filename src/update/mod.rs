@@ -274,7 +274,7 @@ pub fn remove_old(current: &Path) {
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    log::warn!("cannot delete {}", old.display());
+    log::debug!("cannot delete {}; retrying on next startup", old.display());
 }
 
 #[cfg(test)]

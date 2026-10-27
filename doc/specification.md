@@ -70,6 +70,7 @@ pointer, which always stays in the default folder next to the executable.
     settings.json                 ← mode, theme, always on top, icon size, autostart, …
     window-state.json             ← position/size per mode, last mode
     groups.json                   ← groups and their order
+    mcp-cache.json                ← GUI-owned MCP discovery cache
   apps/                           ← registered apps
     <app-id>/
       app.json                    ← app definition + list of actions
@@ -500,7 +501,18 @@ Groups by category:
   Build + Run, Custom).
 - Updates: Automatic updates (switch with status hint), Manual check (separate
   item with a tonal Check now button).
-- Agents: MCP access (selector and the explanation in §15.2), Setup (copy setup).
+- Agents: Connect (Claude Code, Claude Desktop, Codex), MCP access (selector and
+  the explanation in §15.2), Setup (copy setup). Detection runs on a worker when
+  the Agents category opens and after registration. Rows show detection,
+  registration, and configured command/arguments; a different executable or
+  --data-dir displays a warning and Reconnect. The click authorizes registration.
+  Claude Code/Codex prefer their CLI (PATH, ~/.local/bin, then roaming npm;
+  .exe/.cmd/.bat), without a console window and with a 30-second timeout.
+  Claude Code uses user scope. Claude Desktop always edits its JSON configuration;
+  clients without a CLI use JSON/TOML edits. Only runbay changes, an existing file
+  is backed up to .bak, and replacement is atomic. Unparsable files stay unchanged.
+  A result dialog shows CLI output/exit code or the restart requirement and offers
+  Copy MCP setup.
 
 Retention in Settings and the editor uses a connected button group with
 Off / Last N / Forever. Only Last N shows a count field followed by "runs";
@@ -794,7 +806,8 @@ The runner works on its own thread; the UI only receives events through
    executable is moved into place, and RunBay restarts in the same mode and
    position with `--updated`. The new process waits (up to 15 seconds) for the
    old one to release the pipe instead of activating it. On the next startup
-   `RunBay.exe.old` is deleted.
+   `RunBay.exe.old` deletion is best effort: if an older bridge still uses it,
+   the failure is logged at debug level and retried on the next startup.
 6. If the new executable cannot be moved into place (e.g. no write access to the
    folder), the old executable is restored and the error is shown with the
    download location for a manual update.
@@ -842,21 +855,27 @@ RunBay (GUI, single instance)  ← runs actions, stores data, updates the UI
 
 - The agent starts `RunBay.exe --mcp` as a stdio MCP server, e.g.
   `{"command": "C:\\Tools\\RunBay\\RunBay.exe", "args": ["--mcp"]}`.
-- The bridge only translates MCP requests to the internal pipe protocol and back.
-  Every action, edit, and setting change is executed by the GUI instance, so the
-  GUI always shows what an agent does, and the same rules apply as for clicks
-  (`whenRunning`, retention, badges, history).
-- When the GUI is not running, the bridge starts it (last mode and position, as
-  with `--autostart`) and waits for the pipe; it fails after 10 seconds.
-- The pipe is the same one used for single instance activation. Its ACL allows
-  only the current Windows user; no network port is opened.
-- The internal pipe protocol is versioned; a bridge and GUI with different
-  protocol versions refuse the connection with a clear error (relevant during
-  auto update).
-- Each bridge keeps one **session** connection open while it runs (this is how
-  the GUI knows which agents are connected) and opens a separate **call**
-  connection per tool call, so calls can run concurrently (e.g. `read_output`
-  while `wait_run` waits). Messages are JSON lines.
+- The bridge passes opaque MCP JSON-RPC lines between stdio and the GUI. The GUI
+  owns initialization, the catalog, tool execution, confirmations, and progress.
+- Stream connections begin with `{"type":"stream","protocol":2,"session":"<id>","resume":false}`.
+  Framing is frozen: one hello followed by MCP JSON lines in both directions.
+  Stream versions >= 2 and unknown hello fields are accepted. Protocol 1 session/call
+  connections remain supported for bridges running from older executables.
+- The GUI atomically refreshes `meta/mcp-cache.json` on startup when discovery
+  changes. It contains `serverInfo`, `instructions`, `capabilities`, and `tools`.
+  The bridge answers supported initialization and tools/list from that cache
+  without starting the GUI. The first other request connects, replays initialization
+  and initialized, and forwards the request. With no usable cache, initialization
+  connects immediately. The bridge never builds its own tool catalog.
+- The stream is the agent session. The GUI initializes a two-worker Tokio runtime
+  lazily and runs blocking confirmations/execution away from its UI/runtime threads.
+- A pipe closure fails in-flight requests with JSON-RPC error -32000,
+  "RunBay restarted; retry the call". New requests are held during reconnect
+  (up to 10 seconds, starting the GUI if necessary). The bridge replays initialize
+  and initialized with resume=true; the GUI then announces tools/list_changed.
+  If reconnect fails, held requests get the same error; later requests try again.
+- The named pipe is shared with single-instance activation, permits only the
+  current Windows user, and opens no network port.
 - A GUI started by the bridge does not inherit the agent's stdio handles and
   leaves the agent's job object when allowed, so closing the agent does not close
   RunBay.
@@ -897,6 +916,7 @@ Read-only (never need confirmation):
 
 | Tool | Purpose |
 | --- | --- |
+| `help` | Feature overview with no arguments; optional `topic` selects a feature guide or exact tool reference, with arguments/defaults, constraints, results, and JSON examples. Unknown topics list valid topics/tools. Server instructions advertise help; guides cover apps, actions, running, output, history, settings, and agents. Catalog-backed references stay current with tools. Help changes no user data and follows existing read access rules. |
 | `list_apps` | Apps with id, name, group, order, last run status, and their actions |
 | `get_app` | One app with all settings, actions, and script contents |
 | `list_runs` | Run history, filterable by app, action, status, and source; newest first, with `limit` |

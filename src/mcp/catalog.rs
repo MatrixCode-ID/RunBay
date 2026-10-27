@@ -42,6 +42,17 @@ fn env_schema() -> Value {
 /// All tools, in the order they are listed to agents.
 pub const TOOLS: &[ToolDef] = &[
     ToolDef {
+        name: "help",
+        description: "Learn RunBay features and tool workflows before using unfamiliar tools. Omit topic for an overview; give a feature topic or exact tool name for arguments, defaults, constraints, results, and JSON examples. Read-only.",
+        read_only: true,
+        schema: || {
+            object(
+                json!({"topic": {"type": "string", "description": "Feature topic or exact tool name; omit for the overview."}}),
+                &[],
+            )
+        },
+    },
+    ToolDef {
         name: "list_apps",
         description: "List the registered apps with id, name, group, order, last run status, and their actions.",
         read_only: true,

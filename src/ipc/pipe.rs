@@ -2,12 +2,13 @@
 
 use std::ffi::c_void;
 use std::fs::File;
-use std::os::windows::io::FromRawHandle;
+use std::io::{self, Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    HLOCAL, LocalFree,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -17,15 +18,83 @@ use windows::Win32::Security::{
     TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE,
-    OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
+use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+/// Duplex pipe handle using independent overlapped operations, so a blocked read never
+/// prevents a response or progress notification from being written on another thread.
+pub struct PipeFile(File);
+
+impl PipeFile {
+    /// Duplicates ownership of this connection for an independent reader or writer.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+}
+
+fn overlapped(
+    handle: HANDLE,
+    operation: impl FnOnce(*mut OVERLAPPED, *mut u32) -> windows::core::Result<()>,
+) -> windows::core::Result<u32> {
+    // SAFETY: event, OVERLAPPED, and buffers stay alive until completion. Each operation
+    // has its own event, even when the file handle is duplicated for duplex use.
+    unsafe {
+        let event = CreateEventW(None, true, false, None)?;
+        let mut state = OVERLAPPED {
+            hEvent: event,
+            ..Default::default()
+        };
+        let mut count = 0;
+        let result = match operation(&mut state, &mut count) {
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                GetOverlappedResult(handle, &state, &mut count, true)
+            }
+            result => result,
+        };
+        let _ = CloseHandle(event);
+        result.map(|_| count)
+    }
+}
+
+impl Read for PipeFile {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let handle = HANDLE(self.0.as_raw_handle());
+        // SAFETY: the borrowed buffer remains alive until overlapped completes.
+        match overlapped(handle, |state, count| unsafe {
+            ReadFile(handle, Some(bytes), Some(count), Some(state))
+        }) {
+            Ok(n) => Ok(n as usize),
+            Err(e) if e.code() == ERROR_BROKEN_PIPE.to_hresult() => Ok(0),
+            Err(e) => Err(io::Error::from_raw_os_error(e.code().0 & 0xffff)),
+        }
+    }
+}
+
+impl Write for PipeFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let handle = HANDLE(self.0.as_raw_handle());
+        // SAFETY: the borrowed buffer remains alive until overlapped completes.
+        overlapped(handle, |state, count| unsafe {
+            WriteFile(handle, Some(bytes), Some(count), Some(state))
+        })
+        .map(|n| n as usize)
+        .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// The string SID of the current user, e.g. `S-1-5-21-…`.
 pub fn current_user_sid() -> Result<String> {
@@ -99,7 +168,7 @@ unsafe impl Send for PipeListener {}
 
 impl PipeListener {
     /// Accepts connections forever on the calling thread.
-    pub fn serve(mut self, handler: impl Fn(File) + Send + Sync + 'static) {
+    pub fn serve(mut self, handler: impl Fn(PipeFile) + Send + Sync + 'static) {
         let handler = std::sync::Arc::new(handler);
         loop {
             let handle = match self.next.take() {
@@ -114,7 +183,9 @@ impl PipeListener {
                 },
             };
             // SAFETY: valid pipe handle; blocking connect.
-            let connected = unsafe { ConnectNamedPipe(handle, None) };
+            let connected = overlapped(handle, |state, _| unsafe {
+                ConnectNamedPipe(handle, Some(state))
+            });
             if let Err(e) = connected
                 && e.code() != ERROR_PIPE_CONNECTED.to_hresult()
             {
@@ -126,7 +197,7 @@ impl PipeListener {
                 continue;
             }
             // SAFETY: the handle is owned and transferred to the File.
-            let file = unsafe { File::from_raw_handle(handle.0) };
+            let file = PipeFile(unsafe { File::from_raw_handle(handle.0) });
             let handler = handler.clone();
             std::thread::spawn(move || handler(file));
         }
@@ -151,7 +222,7 @@ fn create_instance(name: &str, sid: &str, first: bool) -> Result<HANDLE> {
             lpSecurityDescriptor: descriptor.0,
             bInheritHandle: false.into(),
         };
-        let mut open_mode = PIPE_ACCESS_DUPLEX;
+        let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
         if first {
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
@@ -177,7 +248,7 @@ fn create_instance(name: &str, sid: &str, first: bool) -> Result<HANDLE> {
 }
 
 /// Connects to the pipe; `Ok(None)` when no instance is listening.
-pub fn connect(name: &str, wait_ms: u32) -> Result<Option<File>> {
+pub fn connect(name: &str, wait_ms: u32) -> Result<Option<PipeFile>> {
     let wide = HSTRING::from(name);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms as u64);
     loop {
@@ -189,13 +260,13 @@ pub fn connect(name: &str, wait_ms: u32) -> Result<Option<File>> {
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
+                FILE_FLAG_OVERLAPPED,
                 None,
             )
         };
         match result {
             // SAFETY: the handle is owned by the File from here on.
-            Ok(handle) => return Ok(Some(unsafe { File::from_raw_handle(handle.0) })),
+            Ok(handle) => return Ok(Some(PipeFile(unsafe { File::from_raw_handle(handle.0) }))),
             Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() => {
                 if std::time::Instant::now() >= deadline {
                     bail!("the RunBay pipe is busy");

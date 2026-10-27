@@ -65,7 +65,7 @@ struct Client {
 impl Client {
     fn connect(data: &Path) -> Self {
         let mut child = Command::new(EXE)
-            .args(["--mcp", "--data-dir"])
+            .args(["--mcp", "--headless", "--data-dir"])
             .arg(data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -455,4 +455,147 @@ fn ask_first_runs_read_tools_and_asks_for_others() {
     assert!(err);
     assert!(text.as_str().unwrap().contains("denied"), "{text}");
     assert!(!data.join("apps").join("nope").exists());
+}
+
+#[test]
+fn help_is_discoverable_and_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "askFirst");
+    let mut client = Client::connect(&data);
+    let before = std::fs::read(data.join("meta/settings.json")).unwrap();
+    let (error, overview) = client.call("help", json!({}));
+    assert!(!error, "{overview}");
+    assert!(
+        overview["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("help"))
+    );
+    for tool in runbay::mcp::catalog::TOOLS {
+        let (error, help) = client.call("help", json!({"topic":tool.name}));
+        assert!(!error, "{help}");
+        assert_eq!(help["arguments"], (tool.schema)());
+    }
+    let (error, message) = client.call("help", json!({"topic":"not-a-topic"}));
+    assert!(error && message.as_str().unwrap().contains("valid topics"));
+    assert_eq!(
+        before,
+        std::fs::read(data.join("meta/settings.json")).unwrap()
+    );
+    assert_eq!(std::fs::read_dir(data.join("apps")).unwrap().count(), 0);
+}
+
+#[test]
+fn cached_discovery_does_not_start_gui() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    runbay::mcp::cache::refresh(&data).unwrap();
+    let mut client = Client::connect(&data);
+    let tools = client.request("tools/list", json!({}));
+    assert!(
+        tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "help")
+    );
+    let name = runbay::ipc::pipe::pipe_name(Some(&data)).unwrap();
+    assert!(runbay::ipc::pipe::connect(&name, 100).unwrap().is_none());
+}
+
+#[test]
+fn legacy_bridge_can_still_call_tools() {
+    use runbay::ipc::{Hello, Reply, pipe};
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "unrestricted");
+    let name = pipe::pipe_name(Some(&data)).unwrap();
+    let mut session = BufReader::new(pipe::connect(&name, 200).unwrap().unwrap());
+    writeln!(
+        session.get_mut(),
+        "{}",
+        serde_json::to_string(&Hello::Session {
+            protocol: 1,
+            session: "legacy".into(),
+            agent: "Old bridge".into()
+        })
+        .unwrap()
+    )
+    .unwrap();
+    session.get_mut().flush().unwrap();
+    let mut line = String::new();
+    session.read_line(&mut line).unwrap();
+    assert!(matches!(
+        serde_json::from_str::<Reply>(&line).unwrap(),
+        Reply::Welcome { protocol: 1 }
+    ));
+    let mut call = BufReader::new(pipe::connect(&name, 200).unwrap().unwrap());
+    writeln!(
+        call.get_mut(),
+        "{}",
+        serde_json::to_string(&Hello::Call {
+            protocol: 1,
+            session: "legacy".into(),
+            tool: "help".into(),
+            args: json!({}),
+            progress: false
+        })
+        .unwrap()
+    )
+    .unwrap();
+    call.get_mut().flush().unwrap();
+    line.clear();
+    call.read_line(&mut line).unwrap();
+    assert!(matches!(
+        serde_json::from_str::<Reply>(&line).unwrap(),
+        Reply::Result { .. }
+    ));
+}
+
+#[test]
+fn restart_fails_inflight_call_and_preserves_initialized_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    let (error, created) = client.call("create_app", json!({"name":"Restart App"}));
+    assert!(!error, "{created}");
+    let app_id = created["app"]["id"].clone();
+    let (error, updated) = client.call(
+        "set_action",
+        json!({"app_id":app_id,"action_id":"run","script":"Start-Sleep -Seconds 30"}),
+    );
+    assert!(!error, "{updated}");
+    let (error, started) = client.call("run_action", json!({"app_id":app_id,"action_id":"run"}));
+    assert!(!error, "{started}");
+    let id = client.next_id;
+    client.next_id += 1;
+    client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"wait_run","arguments":{"run_id":started["run_id"]}}}));
+    std::thread::sleep(Duration::from_millis(100));
+    drop(instance);
+    let _replacement = Instance::start(&data, "unrestricted");
+    loop {
+        let mut line = String::new();
+        assert!(client.stdout.read_line(&mut line).unwrap() > 0);
+        let message: Value = serde_json::from_str(&line).unwrap();
+        if message["id"] == id {
+            assert_eq!(message["error"]["code"], -32000);
+            assert_eq!(
+                message["error"]["message"],
+                "RunBay restarted; retry the call"
+            );
+            break;
+        }
+        client.notifications.push(message);
+    }
+    let (error, apps) = client.call("list_apps", json!({}));
+    assert!(!error, "{apps}");
+    assert_eq!(apps["apps"][0]["id"], app_id);
+    assert!(
+        client
+            .notifications
+            .iter()
+            .any(|n| n["method"] == "notifications/tools/list_changed")
+    );
 }

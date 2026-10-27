@@ -13,6 +13,59 @@ use crate::data::{
 use crate::platform::{self, autostart};
 
 impl Controller {
+    fn detect_clients(&self) {
+        let ui = self.ui();
+        let g = ui.global::<SettingsBridge>();
+        if g.get_clients_busy() {
+            return;
+        }
+        g.set_clients_busy(true);
+        let extra = self.restart_args.clone();
+        std::thread::spawn(move || {
+            let rows = connection_rows(&crate::agents::Roots::current(), &extra);
+            let _ = slint::invoke_from_event_loop(move || {
+                super::with_controller(|c| {
+                    let ui = c.ui();
+                    let g = ui.global::<SettingsBridge>();
+                    g.set_clients(slint::ModelRc::new(slint::VecModel::from(rows)));
+                    g.set_clients_busy(false);
+                })
+            });
+        });
+    }
+
+    fn connect_client(&self, index: i32) {
+        let Some(client) = crate::agents::Client::ALL.get(index as usize).copied() else {
+            return;
+        };
+        let ui = self.ui();
+        let g = ui.global::<SettingsBridge>();
+        if g.get_clients_busy() {
+            return;
+        }
+        g.set_clients_busy(true);
+        let extra = self.restart_args.clone();
+        std::thread::spawn(move || {
+            let roots = crate::agents::Roots::current();
+            let result = crate::agents::Registration::current(&extra)
+                .and_then(|setup| crate::agents::connect(&roots, client, &setup));
+            let message = match result {
+                Ok(message) => message,
+                Err(e) => format!("{e:#}\nUse Copy MCP setup for manual setup."),
+            };
+            let rows = connection_rows(&roots, &extra);
+            let _ = slint::invoke_from_event_loop(move || {
+                super::with_controller(|c| {
+                    let ui = c.ui();
+                    let g = ui.global::<SettingsBridge>();
+                    g.set_clients(slint::ModelRc::new(slint::VecModel::from(rows)));
+                    g.set_clients_busy(false);
+                    g.set_connection_result(message.into());
+                    g.set_connection_result_open(true);
+                })
+            });
+        });
+    }
     /// Cycles the saved application theme from either window's theme button.
     pub(super) fn cycle_theme(&self) {
         let mut settings = self.settings.read().unwrap().clone();
@@ -245,6 +298,18 @@ impl Controller {
         }
         let g = ui.global::<SettingsBridge>();
         let weak = Rc::downgrade(self);
+        g.on_detect_clients(move || {
+            if let Some(c) = weak.upgrade() {
+                c.detect_clients();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_connect_client(move |index| {
+            if let Some(c) = weak.upgrade() {
+                c.connect_client(index);
+            }
+        });
+        let weak = Rc::downgrade(self);
         g.on_changed(move || {
             if let Some(c) = weak.upgrade() {
                 let new = c.settings_from_page();
@@ -290,4 +355,17 @@ impl Controller {
             }
         });
     }
+}
+
+fn connection_rows(roots: &crate::agents::Roots, extra: &[String]) -> Vec<crate::AgentConnection> {
+    let expected = crate::agents::Registration::current(extra).ok();
+    crate::agents::detect(roots).into_iter().map(|status| {
+        let different = status.registration.as_ref().is_some_and(|s|Some(s) != expected.as_ref());
+        let mut detail = format!("{} · {}",if status.detected { "Detected" } else { "Not detected" },
+            if status.registration.is_some() { "Registered" } else { "Not registered" });
+        if let Some(setup) = status.registration { detail.push_str(&format!("\n{}", setup.display())); }
+        if different { detail.push_str("\nWarning: registration differs from this executable or its --data-dir arguments."); }
+        if let Some(error) = status.error { detail.push_str(&format!("\n{error}")); }
+        crate::AgentConnection { name:status.client.name().into(),detail:detail.into(),reconnect:different }
+    }).collect()
 }

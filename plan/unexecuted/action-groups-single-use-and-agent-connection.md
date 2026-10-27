@@ -1,7 +1,8 @@
 # Plan: Agent connection, action groups, and single-use actions
 
 - **Date:** 2026-10-25
-- **Status:** not executed
+- **Updated:** 2026-10-27 — add MCP help for agents (user request).
+- **Status:** paused for evening handoff — Part A snapshot committed and checks passed; final review pending; Parts B/C not started
 - **Ideas:** [mcp-always-connected](../../doc/ideas/mcp-always-connected.md),
   [action-groups](../../doc/ideas/action-groups.md),
   [single-use-actions](../../doc/ideas/single-use-actions.md)
@@ -16,7 +17,7 @@ way most consistent with this plan and recorded in the execution report (§7).
 
 - **A. Agent connection**: agents (Claude Code, Claude Desktop, Codex) stay connected
   across a RunBay update, and Settings > Agents can register RunBay with them in one
-  click.
+  click. Agents can use MCP help to learn RunBay's features and tool workflows.
 - **B. Action groups**: apps with many actions stay manageable through group folders,
   separators, per-entry visibility, an Explorer-style tree, and drag reordering; the
   user is warned before starting an action while an agent run is active.
@@ -58,19 +59,21 @@ way most consistent with this plan and recorded in the execution report (§7).
 | Connect with CLI | Runs without a further confirmation (the click is the consent), with no console window, 30 s timeout: if registered, `claude mcp remove --scope user runbay` then `claude mcp add --scope user runbay -- "<exe>" --mcp [--data-dir <dir>]`; Codex: `codex mcp remove runbay` then `codex mcp add runbay -- "<exe>" --mcp [...]`. `.cmd`/`.bat` shims run through `cmd /c`. The output and exit code are shown in a result dialog. |
 | Connect without CLI | Claude Desktop always, Claude Code and Codex when no CLI is found: write the file directly. Only the `runbay` entry changes (JSON with `preserve_order`, TOML with `toml_edit`), a `<file>.bak` copy is written first, the write is atomic, and the dialog asks the user to restart the client. If the file cannot be parsed, nothing is written; the dialog shows the error and offers Copy MCP setup. |
 | Copy MCP setup | Unchanged and still available in Compact, the Icon menus, and Settings. |
+| MCP help | Add a read-only MCP tool named `help`, with optional `topic` (a feature topic or exact tool name). With no topic, return a concise feature overview, available topics, tool names, and suggested starting workflows. Topics cover apps, actions, running scripts, output, history, settings, agent access/connection, and, as Parts B/C land, action groups/visibility and single-use actions. A tool-name topic returns its purpose, arguments, defaults, constraints, result shape, and practical JSON call examples. Feature topics explain the relevant behavior and show which tools to use in order. Unknown topics return an explanatory error with valid topics and tool names. Help never changes data or runs scripts; it follows the existing read-only access rules and needs no mutation confirmation. |
+| Help discovery and maintenance | MCP server `instructions` and the `help` tool description tell agents to call `help` to learn features before using unfamiliar tools. Keep help in the GUI server's tool path, using the catalog as the source of tool names, descriptions, and argument schemas; the bridge remains a pass-through and only its existing cached `initialize`/`tools/list` responses are local. Help examples and feature explanations are updated in the same part as the features they describe, including limitations, confirmation behavior, and error recovery. |
 
 ### A.2 Steps
 
 1. **Pipe protocol** (`src/ipc/protocol.rs`, `src/ipc/mod.rs`): add `Hello::Stream { protocol, session, resume }`; keep `Session`/`Call`. Replace the single version check in `Host::serve` with: protocol 1 → legacy path; stream with protocol ≥ 2 → stream path; anything else → `Refused` with the existing mismatch text. Unit tests for round trips and acceptance rules.
 2. **Shared call path** (`src/ipc/host.rs`): extract access check, confirmation, and `tools::execute` into one function used by legacy calls and the GUI MCP server; session state keyed by session id for both.
-3. **GUI MCP server** (`src/mcp/server.rs`, `src/mcp/catalog.rs`): `ServerHandler` with `get_info`, `list_tools` (from the catalog), `call_tool`; serve it on stream connections; send `tools/list_changed` after a resumed `initialized`; register/unregister the session for agent chips and the connection indicator.
+3. **GUI MCP server** (`src/mcp/server.rs`, `src/mcp/catalog.rs`): `ServerHandler` with `get_info`, `list_tools` (from the catalog), `call_tool`; serve it on stream connections; send `tools/list_changed` after a resumed `initialized`; register/unregister the session for agent chips and the connection indicator. Add `help` to the catalog and shared tool execution path (`src/ipc/tools.rs`), including feature topics, per-tool reference, examples, and discovery through server instructions. Cover all existing tools and Part A behavior; Parts B/C extend the same help.
 4. **Tool cache** (`src/mcp/cache.rs`): build, compare, and write `mcp-cache.json` on GUI start; read it in the bridge. Unit test: cache round trip and that it contains every catalog tool.
 5. **Bridge** (`src/mcp/mod.rs`): rewrite as the pass-through pump with lazy start, replay, in-flight errors, held lines, and reconnect; keep `start_gui`, handle inheritance, and job breakaway as they are. Remove `rmcp` server use from the bridge.
 6. **`.old` cleanup** (`src/update/mod.rs`): make a failed delete quiet as decided.
 7. **Connect** (`src/agents/` new module for detection, CLI lookup, CLI runs, and file edits; `src/ui/settings.rs`, `ui/pages.slint`): Connect section, result dialog, worker-thread execution. Detection and file edits take their root folders as parameters so tests use temp folders. Unit tests: detection, registered-path parsing for all three files, JSON/TOML edits that keep unrelated content and formatting, `.bak` creation, refusal on unparsable files.
-8. **Integration tests** (`tests/mcp.rs`, `--headless`): a bridge talks to a headless GUI through stream protocol 2; `tools/list` from the cache without a GUI; a GUI restart in the middle of a session (in-flight error, then the next call succeeds without a new `initialize` from the client); a legacy protocol 1 bridge still works.
-9. **Specification**: §15.1 (pass-through bridge, stream hello, cache, reconnect, legacy support, Connect), §15.2/§8 (Settings > Agents Connect section), §14.4 (`.old` cleanup), §4 layout (`meta/mcp-cache.json`).
-10. **Release note**: New features: Connect for Claude Code, Claude Desktop, and Codex. Fixes: agents no longer disconnect when RunBay updates. Upgrade notes: none needed (legacy bridges keep working).
+8. **Integration tests** (`tests/mcp.rs`, `--headless`): a bridge talks to a headless GUI through stream protocol 2; `tools/list` from the cache without a GUI; a GUI restart in the middle of a session (in-flight error, then the next call succeeds without a new `initialize` from the client); a legacy protocol 1 bridge still works. Test `help` overview, feature topics, every catalog tool's reference, valid JSON examples against tool schemas, unknown-topic errors, read-only access/confirmation behavior, and discovery through both live and cached initialization/tool listings. Verify help calls leave app/settings/history data unchanged.
+9. **Specification**: §15.1 (pass-through bridge, stream hello, cache, reconnect, legacy support, Connect, help discovery), §15.2/§8 (Settings > Agents Connect section), §15.3 (`help` arguments, topics, reference, and examples), §14.4 (`.old` cleanup), §4 layout (`meta/mcp-cache.json`).
+10. **Release note**: New features: Connect for Claude Code, Claude Desktop, and Codex; MCP help for agents to learn features and tool usage. Fixes: agents no longer disconnect when RunBay updates. Upgrade notes: none needed (legacy bridges keep working).
 11. **Checks and commit**: fmt, clippy, tests through RunBay; commit `Keep agents connected across updates and add Connect`.
 
 ## 4. Part B — Action groups
@@ -102,7 +105,7 @@ way most consistent with this plan and recorded in the execution report (§7).
 
 1. **Model and validation** (`src/data/model.rs`, `src/data/store.rs`): entry type, path, index, visible; path validation and normalization; index normalization and duplicate detection; derived folder tree (`ActionTree`) with summary visibility; load warnings. Unit tests for every rule in B.1 (paths, case sensitivity, implicit folders, index ties, renumbering, visibility propagation, rename, delete, moving a folder into itself refused).
 2. **Runner** (`src/runner/manager.rs`): reject running folders/separators; add a `RunRequest` override so the UI's warning choice wins over `whenRunning`; expose whether an app has active agent runs.
-3. **MCP** (`src/ipc/tools.rs`, `src/mcp/catalog.rs`): `list_apps`, `get_app`, `set_action`, `delete_action`, `describe` texts, schemas, and undo per B.1. Extend `tests/mcp.rs`.
+3. **MCP** (`src/ipc/tools.rs`, `src/mcp/catalog.rs`): `list_apps`, `get_app`, `set_action`, `delete_action`, `describe` texts, schemas, and undo per B.1. Extend `help` with action groups, folder paths, sibling indices, visibility, rename/delete rules, and examples for creating and organizing entries; explain that folders/separators cannot run and hidden actions remain runnable. Extend `tests/mcp.rs`, including help coverage and examples for these features.
 4. **Tree component** (`ui/components.slint`, `ui/types.slint`, `src/ui/convert.rs`): `ActionTreeRow` model (depth, kind, expanded, visibility state, counts, running/agent, has-children) and one `ActionTree` component used by the editor and the More popup; keyboard navigation (Up/Down, Left/Right collapse/expand, Enter runs or toggles, Space toggles eye).
 5. **Card** (`ui/components.slint` `ActionBar`, `ui/full.slint`, `ui/compact.slint`, `src/ui/mod.rs`, `src/ui/modes.rs`): visible top-level actions and vertical separators, More with tree popup, filter field, hidden-run chip, Stop unchanged.
 6. **Editor** (`ui/pages.slint`, `src/ui/editor.rs`): tree, add folder/separator, rename, delete with confirmation, folder name input rules, drag and drop, eye column, splitter.
@@ -135,7 +138,7 @@ way most consistent with this plan and recorded in the execution report (§7).
 1. **Model** (`src/data/model.rs`): `single_use` on actions; `single_use_history` setting (default 50). Tests for serde defaults.
 2. **History** (`src/data/history.rs`): `single_use` and `action_name` on `RunRecord`; retention changes; tests (pool limit, exclusion from per-action retention and missing-action cleanup, id reuse).
 3. **Runner** (`src/runner/manager.rs`): always write logs for single-use; delete the action after the run ends; startup deletion. Tests in `tests/runner.rs`.
-4. **MCP** (`src/ipc/tools.rs`, `src/mcp/catalog.rs`): `run_once`, `set_action`/`set_action_icon` rejections, result fields, confirmation text. Tests in `tests/mcp.rs` (run with wait, failed run still in history, action gone afterwards, rejected start cleans up).
+4. **MCP** (`src/ipc/tools.rs`, `src/mcp/catalog.rs`): `run_once`, `set_action`/`set_action_icon` rejections, result fields, confirmation text. Extend `help` with when to use `run_once` versus a permanent action, arguments/defaults, immediate execution, confirmation, automatic deletion, history retention, keeping an action through the editor, and examples for starting a run and reading its output/history after deletion. Tests in `tests/mcp.rs` (run with wait, failed run still in history, action gone afterwards, rejected start cleans up, help coverage and valid examples).
 5. **UI**: `auto_delete` mark in tree, output tabs, history entries, chip tooltip; editor switch; Settings field.
 6. **Specification**: §4.1 (`singleUse`), §4.2 (`singleUse`, `actionName`), §4.3 (pool), §7 (editor), §8 (setting), §15.3 (`run_once`, rejections), §15.4 (mark).
 7. **Release note**: New features: single-use actions for agents (`run_once`).
@@ -149,8 +152,140 @@ way most consistent with this plan and recorded in the execution report (§7).
 - Card in Full, Compact, Icon: icon bar with vertical separators, More tree with filter (>15 entries), hidden-run chip and its tooltip/click.
 - Agent warning dialog while an agent run is active.
 - `run_once` from an agent: `auto_delete` marks, history entry kept after the action disappears.
+- MCP help: an agent can discover `help`, read the overview, request a feature topic or tool reference, and follow examples for groups and single-use runs.
 
 ## 7. Execution report
 
-To be filled in by the executor: run ids, deviations, doc checks for CLI commands and
-config paths, and anything resolved without asking.
+### Part A — implementation snapshot committed, checks passed, final review pending (2026-10-27)
+
+- Implemented GUI-owned MCP stream serving, the shared legacy/stream call path,
+  cached discovery, reconnect handling, MCP help, quiet .old cleanup, and client
+  detection/Connect with worker-thread Settings integration.
+- Checks run through the registered RunBay app whose working directory matches
+  this repository. Initial compilation: `20261027-055001-ui-compile-27df` (passed).
+  Check attempts `20261027-055246-check-7ba3` and
+  `20261027-055343-check-e0f0` found Settings lifetime and Clippy issues; fixed.
+  `20261027-055439-check-e90d` passed Clippy and unit/offscreen tests but exposed
+  a duplex pipe deadlock in MCP tests; stopped that run and fixed the I/O layer.
+  Final check: `20261027-060130-check-2d4a` — **passed**, exit code 0,
+  finished 2026-10-27 at 06:03:56 WIB. This existing `check` action ran
+  `cargo fmt --check`, `cargo clippy --all-targets --target
+  x86_64-pc-windows-msvc -- -D warnings`, and `cargo test --target
+  x86_64-pc-windows-msvc`. All 104 tests passed: 74 library tests and 30
+  integration tests (including all 8 MCP tests); no failures or ignored tests.
+  `git diff --check` also passed.
+- Documentation checked on 2026-10-27:
+  [Claude Code MCP](https://code.claude.com/docs/en/mcp) confirms stdio add
+  syntax, user scope, and ~/.claude.json;
+  [Claude Code setup](https://code.claude.com/docs/en/setup) confirms the native
+  Windows executable in ~/.local/bin.
+  [Codex MCP](https://developers.openai.com/codex/mcp/) confirms `codex mcp add
+  <name> -- <command>`, ~/.codex/config.toml, [mcp_servers.<name>], and server
+  instructions. The current CLI reference was also inspected; the add/remove
+  sequence follows the plan. PATH plus roaming npm are Windows lookup fallbacks;
+  the Codex MCP page does not promise a fixed CLI installation folder.
+- Resolved details: --headless is propagated when a test bridge starts a GUI;
+  reconnect briefly allows the replacement instance to bind first. CLI processes
+  use a Job Object so timeout or completion cannot leave output-holding children.
+  Connect writes no real client configuration during tests: all config tests use
+  temporary roots. No instruction files were changed.
+- Part A implementation deviation: Windows synchronous pipe handles serialize a
+  pending read with writes, so wrapping duplicated handles in tokio::fs::File
+  deadlocked MCP responses. The pipe now uses independent native OVERLAPPED
+  operations and bounded, wake-driven AsyncRead/AsyncWrite adapters for rmcp.
+  This preserves frozen stream framing, legacy clients, lazy runtime creation,
+  and idle behavior without adding dependencies. The change was driven by the
+  integration test failure, rather than changing the planned product behavior.
+
+### Evening handoff — 2026-10-27 (WIB)
+
+The user requested this handoff so execution can continue tonight. Stop feature
+work here. No automatic resumption or reminder has been scheduled.
+
+#### Checkout and preservation
+
+- Branch: `work-bench`. Last existing commit at handoff:
+  `b28b518` (`Record verified migration to the private development branch`).
+- At the user's subsequent explicit request, the Part A implementation snapshot
+  and this handoff are committed together as `Keep agents connected across
+  updates and add Connect`. Final review remains pending; this commit does not
+  mark the full plan executed. No push, release, deployment, or installation
+  was performed.
+- Preserve the working tree. The initial working-tree change was the user's MCP
+  help addition in this plan; the later changes belong to the requested plan.
+- New sources included in the implementation snapshot:
+  `src/agents/mod.rs`, `src/mcp/cache.rs`, `src/mcp/help.rs`,
+  `src/mcp/server.rs`. Preserve them when continuing the work.
+- Existing tracked changes cover Cargo.toml/Cargo.lock; IPC host, pipe and
+  protocol; MCP catalog/bridge/tool dispatch; main/lib entry points; Settings
+  Rust/Slint wiring; startup/cache and .old cleanup; tests/mcp.rs; specification;
+  release note candidate; and this plan. No CLAUDE.md/AGENTS.md was changed.
+- The last RunBay check has finished successfully; no check is intentionally
+  left running. Build outputs and offscreen images belong under
+  `../.artefacts/RunBay/`, outside the repository.
+
+#### Part A implementation map
+
+- `src/ipc/protocol.rs`: Stream hello and acceptance rules; protocol 1 retained.
+- `src/ipc/host.rs`: lazy two-worker runtime, session registration, shared access,
+  confirmation, and tool execution for legacy and stream connections.
+- `src/ipc/pipe.rs`: native overlapped duplex I/O, including legacy compatibility.
+  Do not revert to synchronous duplicated File handles: the earlier MCP suite
+  deadlocked. The deviation and its reason are recorded above.
+- `src/mcp/server.rs`: GUI-side rmcp handler, progress forwarding, agent identity,
+  resumed tool-list notification, and async adapters for the native pipe.
+- `src/mcp/mod.rs`: opaque stdio/pipe pump, cached initialize/tools-list,
+  initialization replay, request tracking, restart errors and reconnect.
+- `src/mcp/cache.rs`: atomic GUI-owned discovery cache and shared instructions.
+- `src/mcp/help.rs`, `src/mcp/catalog.rs`, `src/ipc/tools.rs`: read-only help,
+  feature topics, catalog-backed tool reference, examples, and discovery.
+- `src/agents/mod.rs`: injectable detection roots, CLI lookup, config parsing,
+  JSON/TOML edits, backups, CLI shims, process-tree cleanup and timeout.
+- `src/ui/settings.rs`, `ui/pages.slint`, `ui/full.slint`, `ui/app.slint`:
+  worker-thread detection/Connect and Settings result dialog.
+- `src/main.rs`: test bridges propagate --headless when launching a server.
+- `tests/mcp.rs`: cache without GUI, help/access behavior, legacy protocol calls,
+  and restart with an in-flight error followed by a successful request without
+  another client initialize. Config/CLI tests are in src/agents/mod.rs.
+- `doc/specification.md` and
+  `doc/ReleaseNote-Candidate/1.0.0-alpha.9.md` already describe Part A only.
+  The installed RunBay instance has not been replaced; its advertised tools can
+  still reflect the old executable until a later build is installed.
+
+#### Resume in this order
+
+1. Read the current root CLAUDE.md, this full plan, applicable scoped
+   instructions, and the relevant specification sections. Inspect git status
+   and diff; preserve all existing work. Do not recreate Part A from scratch.
+2. Finish Part A review before declaring that part complete. In particular, audit the
+   failed-reconnect path against the strict 10-second bound and held-request
+   behavior: open_stream currently performs a blocking replay read without an
+   explicit handshake deadline. The successful-restart test does not prove a
+   stalled/malformed peer or failed reconnect is bounded. Add the missing
+   targeted failure-path coverage and correct any mismatch.
+3. Review help accuracy and examples. The current example test checks required
+   fields, property names, and enumerated values, rather than every JSON Schema
+   constraint; the overview's create/configure/run example sequence should
+   target the action whose script was configured. Keep result descriptions and
+   defaults aligned with actual tools. This is final review work, not proof
+   that every Part A acceptance criterion has already been exhausted.
+4. If code changes during review, format and run the required checks through
+   RunBay again. Reuse the registered app whose working directory is this
+   repository (app id `runbay`, action `check`); record new run ids here. Current
+   passing evidence is `20261027-060130-check-2d4a`. Keep GUI tests offscreen;
+   real Connect clicks and visible update checks remain on the user checklist.
+5. The Part A snapshot commit `Keep agents connected across updates and add
+   Connect` was requested after the handoff and is already recorded. Do not
+   recreate it or treat it as proof that the pending review is finished.
+   Follow existing Git rules for any further review fixes. No push.
+6. Execute **all of Part B** (§4). No action-group model, tree, visibility,
+   card/editor drag, hidden-run chip, expansion persistence, or agent warning
+   implementation has been started. Update help, specification, release note,
+   tests, and execution report in that part; commit only after checks pass.
+7. Execute **all of Part C** (§5), after B. No run_once, single-use flags,
+   cleanup/retention pool, history identity changes, or single-use UI has been
+   started. Update help and docs with the implementation and test it, then
+   commit as planned.
+8. Only after every part is complete, mark the plan executed, move this same
+   file to plan/executed/, update references as necessary, and retain the full
+   execution report and run ids. Keep the user visual checklist in §6.

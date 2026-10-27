@@ -4,7 +4,7 @@ import { ListView, LineEdit, TextEdit, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { ActionBar, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, DialogFrame, PillButton, TooltipContent, OutputView, ConsoleThemeButton, TitleBar, MenuSurface, MenuEntry } from "components.slint";
 import { Span, OutputRow, ActionButton, RunRow, AppRow, Clock, AppDrag } from "types.slint";
-import { EditorPage, SettingsPage, HistoryFlyout, AboutDialog } from "pages.slint";
+import { EditorPage, SettingsPage, HistoryFlyout, AboutDialog, AgentConnectionResult, SettingsBridge } from "pages.slint";
 
 component AppCard inherits Rectangle {
     in property <AppRow> app;
@@ -675,6 +675,10 @@ export component MainWindow inherits Window {
         y: root.caption-height;
         height: parent.height - root.caption-height;
         close => { root.page = ""; }
+    }
+
+    if SettingsBridge.connection-result-open: AgentConnectionResult {
+        dismissed => { SettingsBridge.connection-result-open = false; }
     }
 
     if ask-visible: DialogFrame {

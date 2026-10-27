@@ -1,25 +1,21 @@
-//! The `--mcp` bridge: an MCP server over stdio that forwards every tool call to the GUI
-//! instance through the named pipe. It holds no business logic.
+//! Opaque MCP JSON-line bridge with cached discovery and reconnect across GUI updates.
 
+pub mod cache;
 pub mod catalog;
+pub(crate) mod help;
+pub mod server;
 
-use std::fs::File;
+use crate::ipc::pipe;
+use crate::ipc::pipe::PipeFile as File;
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-use anyhow::{Context, Result, bail};
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ServerCapabilities,
-    ServerConfig, Tool,
-};
-use rmcp::service::RequestContext;
-use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
-use serde_json::Value;
 use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
 use windows::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -28,101 +24,33 @@ use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
 };
 
-use crate::ipc::protocol::{Hello, Reply};
-use crate::ipc::{PROTOCOL_VERSION, pipe};
-
-/// How long the bridge waits for a GUI it started.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+const RESTART_ERROR: &str = "RunBay restarted; retry the call";
 
-/// Options of the bridge process.
+/// Options used to locate or start the GUI.
 #[derive(Debug, Clone)]
 pub struct BridgeOptions {
-    /// The pipe of the GUI instance.
+    /// Per-user pipe, isolated for an explicit data directory.
     pub pipe_name: String,
-    /// Arguments used to start the GUI when it is not running.
+    /// GUI launch arguments, including an explicit data directory when selected.
     pub gui_args: Vec<String>,
-}
-
-/// Runs the bridge until stdin closes.
-pub fn run_bridge(options: BridgeOptions) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    runtime.block_on(async move {
-        let bridge = Bridge {
-            options,
-            session_id: format!(
-                "{}-{}",
-                std::process::id(),
-                chrono::Local::now().timestamp()
-            ),
-            session: Arc::new(Mutex::new(None)),
-        };
-        let service = bridge
-            .serve(rmcp::transport::stdio())
-            .await
-            .context("cannot start the MCP server")?;
-        service.waiting().await?;
-        anyhow::Ok(())
-    })
-}
-
-/// The open session connection (kept open so the GUI knows the agent is connected).
-struct Session {
-    agent: String,
-    _pipe: File,
 }
 
 struct Bridge {
     options: BridgeOptions,
-    session_id: String,
-    session: Arc<Mutex<Option<Session>>>,
 }
-
 impl Bridge {
-    /// Connects the session, starting the GUI when it is not running.
-    fn ensure_session(&self, agent: &str) -> Result<()> {
-        let mut session = self.session.lock().unwrap();
-        if session.as_ref().is_some_and(|s| s.agent == agent) {
-            return Ok(());
-        }
-        let mut pipe = match pipe::connect(&self.options.pipe_name, 2000)? {
-            Some(pipe) => pipe,
-            None => self.start_gui()?,
-        };
-        send(
-            &mut pipe,
-            &Hello::Session {
-                protocol: PROTOCOL_VERSION,
-                session: self.session_id.clone(),
-                agent: agent.to_string(),
-            },
-        )?;
-        let mut reader = BufReader::new(pipe.try_clone()?);
-        match read_reply(&mut reader)? {
-            Reply::Welcome { .. } => {}
-            Reply::Refused { error } => bail!(error),
-            other => bail!("unexpected reply from RunBay: {other:?}"),
-        }
-        // Watch for the GUI going away so the next call reconnects.
-        let watched = self.session.clone();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            while matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
-                line.clear();
-            }
-            *watched.lock().unwrap() = None;
-        });
-        *session = Some(Session {
-            agent: agent.to_string(),
-            _pipe: pipe,
-        });
-        Ok(())
-    }
-
     fn start_gui(&self) -> Result<File> {
-        let exe = std::env::current_exe()?;
+        let mut exe = std::env::current_exe()?;
+        if exe
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("old"))
+        {
+            let replacement = exe.with_extension("");
+            if replacement.is_file() {
+                exe = replacement;
+            }
+        }
         // The GUI must not inherit the agent's stdio pipes.
         for std in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             set_not_inheritable(std);
@@ -150,40 +78,6 @@ impl Bridge {
         }
         bail!("RunBay did not start within 10 seconds")
     }
-
-    /// Performs one tool call over its own connection; progress lines go to `on_progress`.
-    fn call(
-        &self,
-        agent: &str,
-        tool: &str,
-        args: Value,
-        progress: bool,
-        mut on_progress: impl FnMut(u64, Vec<String>),
-    ) -> Result<Result<Value, String>> {
-        self.ensure_session(agent)?;
-        let mut pipe =
-            pipe::connect(&self.options.pipe_name, 5000)?.context("RunBay is not running")?;
-        send(
-            &mut pipe,
-            &Hello::Call {
-                protocol: PROTOCOL_VERSION,
-                session: self.session_id.clone(),
-                tool: tool.to_string(),
-                args,
-                progress,
-            },
-        )?;
-        let mut reader = BufReader::new(pipe);
-        loop {
-            match read_reply(&mut reader)? {
-                Reply::Progress { progress, lines } => on_progress(progress, lines),
-                Reply::Result { value } => return Ok(Ok(value)),
-                Reply::Error { message } => return Ok(Err(message)),
-                Reply::Refused { error } => return Ok(Err(error)),
-                Reply::Welcome { .. } => {}
-            }
-        }
-    }
 }
 
 fn set_not_inheritable(which: STD_HANDLE) {
@@ -197,112 +91,261 @@ fn set_not_inheritable(which: STD_HANDLE) {
     }
 }
 
-fn send(pipe: &mut File, hello: &Hello) -> Result<()> {
-    let mut line = serde_json::to_string(hello)?;
-    line.push('\n');
-    pipe.write_all(line.as_bytes())?;
-    pipe.flush()?;
+enum Event {
+    Input(String),
+    Output(u64, String),
+    Closed(u64),
+    Eof,
+}
+
+fn write_line(out: &mut impl Write, line: &str) -> Result<()> {
+    out.write_all(line.as_bytes())?;
+    if !line.ends_with('\n') {
+        out.write_all(b"\n")?;
+    }
+    out.flush()?;
     Ok(())
 }
 
-fn read_reply(reader: &mut BufReader<File>) -> Result<Reply> {
-    let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
-        bail!("RunBay closed the connection");
-    }
-    serde_json::from_str(line.trim()).context("invalid reply from RunBay")
+fn restart_error(out: &mut impl Write, id: Value) -> Result<()> {
+    write_line(
+        out,
+        &json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":RESTART_ERROR}})
+            .to_string(),
+    )
 }
 
-fn tool_list() -> Vec<Tool> {
-    catalog::TOOLS
-        .iter()
-        .map(|t| {
-            let schema = match (t.schema)() {
-                Value::Object(map) => map,
-                _ => serde_json::Map::new(),
-            };
-            Tool::new(t.name, t.description, Arc::new(schema))
-        })
-        .collect()
-}
-
-impl ServerHandler for Bridge {
-    fn get_info(&self) -> ServerConfig {
-        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
-        info.server_info = Implementation::new("RunBay", crate::VERSION);
-        info.instructions = Some(
-            "RunBay builds and runs registered apps through PowerShell actions. Use list_apps \
-             to see apps and actions, run_action to start one (wait=true to get the result), \
-             and read_output to follow a run. Every change is shown in the RunBay window."
-                .into(),
-        );
-        info
+fn open_stream(
+    bridge: &Bridge,
+    session: &str,
+    resume: bool,
+    generation: u64,
+    init: Option<&Value>,
+    initialized: Option<&str>,
+    tx: &mpsc::Sender<Event>,
+) -> Result<File> {
+    // Give the replacement process time to bind before starting another GUI.
+    if resume {
+        std::thread::sleep(Duration::from_millis(250));
     }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(tool_list()))
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
-        let agent = context
-            .peer
-            .peer_info()
-            .map(|info| info.client_info.name.clone())
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "Agent".to_string());
-        let token = context.meta.get_progress_token();
-        let args = Value::Object(request.arguments.clone().unwrap_or_default());
-        let tool = request.name.to_string();
-
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, Vec<String>)>();
-        let peer = context.peer.clone();
-        let forward = token.clone().map(|token| {
-            tokio::spawn(async move {
-                while let Some((progress, lines)) = rx.recv().await {
-                    let mut param = ProgressNotificationParam::new(token.clone(), progress as f64);
-                    param.message = Some(lines.join("\n"));
-                    let _ = peer.notify_progress(param).await;
-                }
-            })
-        });
-
-        let bridge = Bridge {
-            options: self.options.clone(),
-            session_id: self.session_id.clone(),
-            session: self.session.clone(),
-        };
-        let wants_progress = token.is_some();
-        let result = tokio::task::spawn_blocking(move || {
-            bridge.call(&agent, &tool, args, wants_progress, |p, lines| {
-                let _ = tx.send((p, lines));
-            })
-        })
-        .await
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        if let Some(forward) = forward {
-            let _ = forward.await;
+    let mut file = match pipe::connect(&bridge.options.pipe_name, 200)? {
+        Some(file) => file,
+        None => bridge.start_gui()?,
+    };
+    write_line(
+        &mut file,
+        &json!({"type":"stream", "protocol":2, "session":session,"resume":resume}).to_string(),
+    )?;
+    // Replayed initialization must complete before forwarding new requests.
+    let mut reader = BufReader::new(file.try_clone()?);
+    if let Some(init) = init {
+        let mut replay = init.clone();
+        replay["id"] = json!(format!("runbay-replay-{session}"));
+        write_line(&mut file, &replay.to_string())?;
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            bail!("RunBay closed during initialization");
         }
-
-        let result = match result {
-            Ok(Ok(value)) => {
-                let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-                let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
-                result.structured_content = Some(value);
-                result
-            }
-            Ok(Err(message)) => CallToolResult::error(vec![ContentBlock::text(message)]),
-            Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))]),
-        };
-        Ok(result.into())
+        let response: Value = serde_json::from_str(&line)?;
+        if response.get("error").is_some() {
+            bail!("RunBay initialization failed: {response}");
+        }
+        if let Some(initialized) = initialized {
+            write_line(&mut file, initialized)?;
+        }
     }
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(n) if n > 0 => {
+                    if tx.send(Event::Output(generation, line)).is_err() {
+                        return;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let _ = tx.send(Event::Closed(generation));
+    });
+    Ok(file)
+}
+
+/// Pumps opaque MCP messages until the client closes stdin.
+pub fn run_bridge(options: BridgeOptions) -> Result<()> {
+    let root = options
+        .gui_args
+        .windows(2)
+        .find(|w| w[0] == "--data-dir")
+        .map(|w| PathBuf::from(&w[1]))
+        .unwrap_or_else(crate::data::Store::configured_root);
+    // Do not build a catalog here: an old bridge must discover the new GUI's tools.
+    let cached = crate::data::atomic::read_json::<Value>(&root.join("meta/mcp-cache.json"))
+        .ok()
+        .filter(|v| {
+            v["serverInfo"].is_object() && v["tools"].is_array() && v["capabilities"].is_object()
+        });
+    let bridge = Bridge { options };
+    let session = format!(
+        "{}-{}",
+        std::process::id(),
+        chrono::Local::now()
+            .timestamp_nanos_opt()
+            .unwrap_or_default()
+    );
+    let (tx, rx) = mpsc::channel();
+    let input_tx = tx.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            match line {
+                Ok(line) => {
+                    if input_tx.send(Event::Input(line)).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = input_tx.send(Event::Eof);
+    });
+    let mut out = std::io::stdout().lock();
+    let mut connection: Option<File> = None;
+    let mut generation = 0;
+    let mut ever_connected = false;
+    let mut init = None;
+    let mut initialized: Option<String> = None;
+    let mut pending: HashMap<String, Value> = HashMap::new();
+    while let Ok(event) = rx.recv() {
+        match event {
+            Event::Eof => break,
+            Event::Closed(g) if g == generation => {
+                drop(connection.take());
+                for (_, id) in pending.drain() {
+                    restart_error(&mut out, id)?;
+                }
+                generation += 1;
+                connection = open_stream(
+                    &bridge,
+                    &session,
+                    true,
+                    generation,
+                    init.as_ref(),
+                    initialized.as_deref(),
+                    &tx,
+                )
+                .ok();
+                if connection.is_none() {
+                    // Lines queued during the failed reconnect belong to that attempt.
+                    for held in rx.try_iter() {
+                        match held {
+                            Event::Input(line) => {
+                                if let Ok(envelope) = serde_json::from_str::<Value>(&line)
+                                    && envelope.get("method").is_some()
+                                    && let Some(id) = envelope.get("id")
+                                {
+                                    restart_error(&mut out, id.clone())?;
+                                }
+                            }
+                            Event::Eof => return Ok(()),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Event::Output(g, line) if g == generation => {
+                if let Ok(envelope) = serde_json::from_str::<Value>(&line)
+                    && envelope.get("method").is_none()
+                    && let Some(id) = envelope.get("id")
+                {
+                    pending.remove(&id.to_string());
+                }
+                write_line(&mut out, &line)?;
+            }
+            Event::Input(line) => {
+                let envelope: Value =
+                    serde_json::from_str(&line).context("invalid MCP JSON line")?;
+                let method = envelope["method"].as_str().unwrap_or_default();
+                let id = envelope.get("id").cloned();
+                if method == "initialize" {
+                    init = Some(envelope.clone());
+                    let version = envelope["params"]["protocolVersion"]
+                        .as_str()
+                        .unwrap_or_default();
+                    if connection.is_none()
+                        && !ever_connected
+                        && ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+                            .contains(&version)
+                        && let Some(cache) = &cached
+                    {
+                        write_line(&mut out, &json!({"jsonrpc":"2.0", "id":id,"result":{
+                            "protocolVersion":version,"serverInfo":cache["serverInfo"],
+                            "instructions":cache["instructions"],"capabilities":cache["capabilities"]}}).to_string())?;
+                        continue;
+                    }
+                }
+                if method == "notifications/initialized" {
+                    initialized = Some(line.clone());
+                    if connection.is_none() && !ever_connected && cached.is_some() {
+                        continue;
+                    }
+                }
+                if method == "tools/list"
+                    && connection.is_none()
+                    && !ever_connected
+                    && let Some(cache) = &cached
+                {
+                    write_line(
+                        &mut out,
+                        &json!({"jsonrpc":"2.0","id":id,"result":{"tools":cache["tools"]}})
+                            .to_string(),
+                    )?;
+                    continue;
+                }
+                if connection.is_none() {
+                    generation += 1;
+                    // A first initialize is forwarded unchanged; cached/reconnected sessions replay it.
+                    match open_stream(
+                        &bridge,
+                        &session,
+                        ever_connected,
+                        generation,
+                        if method == "initialize" {
+                            None
+                        } else {
+                            init.as_ref()
+                        },
+                        initialized.as_deref(),
+                        &tx,
+                    ) {
+                        Ok(file) => {
+                            connection = Some(file);
+                            ever_connected = true;
+                        }
+                        Err(_) => {
+                            if let Some(id) = id {
+                                restart_error(&mut out, id)?;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if !method.is_empty()
+                    && let Some(id) = &id
+                {
+                    pending.insert(id.to_string(), id.clone());
+                }
+                if write_line(connection.as_mut().unwrap(), &line).is_err() {
+                    connection = None;
+                    for (_, id) in pending.drain() {
+                        restart_error(&mut out, id)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Arguments for starting the GUI from the bridge: `--autostart` (last mode and position)

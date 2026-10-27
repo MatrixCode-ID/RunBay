@@ -33,10 +33,11 @@ tray-icon = "0.26.1"
 ureq = "3.5.0"
 sha2 = "0.11.1"
 semver = "1.0.28"
-rmcp = { version = "3.7.0", default-features = false, features = ["server", "transport-io"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync"] }
+rmcp = { version = "3.7.0", default-features = false, features = ["server", "transport-io", "transport-async-rw"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "fs", "io-util", "time"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+toml_edit = "0.25"
 vte = "0.15.0"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
 anyhow = "1.0.104"

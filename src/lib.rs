@@ -4,6 +4,7 @@
 //! The library holds everything that can be tested without a window; `main.rs` wires it to
 //! the Slint user interface.
 
+pub mod agents;
 pub mod ansi;
 pub mod data;
 pub mod ipc;

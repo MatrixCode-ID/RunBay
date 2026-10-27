@@ -140,6 +140,7 @@ pub fn execute(
     progress: &mut dyn FnMut(u64, Vec<String>),
 ) -> Result<Value> {
     match tool {
+        "help" => crate::mcp::help::get(opt_str(args, "topic")),
         "list_apps" => list_apps(host),
         "get_app" => get_app(host, arg_str(args, "app_id")?),
         "list_runs" => list_runs(host, args),

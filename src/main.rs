@@ -44,7 +44,14 @@ fn main() {
             .and_then(|name| {
                 runbay::mcp::run_bridge(runbay::mcp::BridgeOptions {
                     pipe_name: name,
-                    gui_args: runbay::mcp::gui_args(custom_data_dir.then_some(&options.data_dir)),
+                    gui_args: {
+                        let mut args =
+                            runbay::mcp::gui_args(custom_data_dir.then_some(&options.data_dir));
+                        if options.headless {
+                            args.push("--headless".into());
+                        }
+                        args
+                    },
                 })
             });
         if let Err(e) = result {

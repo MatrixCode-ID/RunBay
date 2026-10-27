@@ -15,6 +15,16 @@ use super::PROTOCOL_VERSION;
 pub enum Hello {
     /// Another RunBay process asks the running instance to show its window.
     Activate,
+    /// Frozen framing: one hello followed by bidirectional MCP JSON lines.
+    Stream {
+        /// Stream framing version; all versions at least two are accepted.
+        protocol: u32,
+        /// Stable bridge session identifier.
+        session: String,
+        /// The bridge is reconnecting after a GUI restart.
+        #[serde(default)]
+        resume: bool,
+    },
     /// A bridge announces an agent; the connection stays open until the bridge exits.
     Session {
         /// Protocol version of the bridge.
@@ -46,7 +56,18 @@ impl Hello {
     pub fn protocol(&self) -> Option<u32> {
         match self {
             Hello::Activate => None,
-            Hello::Session { protocol, .. } | Hello::Call { protocol, .. } => Some(*protocol),
+            Hello::Session { protocol, .. }
+            | Hello::Call { protocol, .. }
+            | Hello::Stream { protocol, .. } => Some(*protocol),
+        }
+    }
+
+    /// Whether the host understands this hello's framing.
+    pub fn accepted(&self) -> bool {
+        match self {
+            Self::Activate => true,
+            Self::Stream { protocol, .. } => *protocol >= 2,
+            Self::Session { protocol, .. } | Self::Call { protocol, .. } => *protocol == 1,
         }
     }
 }
@@ -121,5 +142,37 @@ mod tests {
         };
         let text = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<Reply>(&text).unwrap(), r);
+    }
+
+    #[test]
+    fn frozen_stream_accepts_future_versions_and_unknown_fields() {
+        for version in [2, 3, u32::MAX] {
+            let hello: Hello = serde_json::from_value(serde_json::json!({"type":"stream","protocol":version,"session":"test","resume":true,"future":true})).unwrap();
+            assert!(hello.accepted());
+            let back: Hello =
+                serde_json::from_str(&serde_json::to_string(&hello).unwrap()).unwrap();
+            assert_eq!(back.protocol(), Some(version));
+        }
+        for version in [0, 1] {
+            assert!(
+                !Hello::Stream {
+                    protocol: version,
+                    session: "test".into(),
+                    resume: false
+                }
+                .accepted()
+            );
+        }
+        for version in [0, 1, 2] {
+            assert_eq!(
+                Hello::Session {
+                    protocol: version,
+                    session: "test".into(),
+                    agent: "Agent".into()
+                }
+                .accepted(),
+                version == 1
+            );
+        }
     }
 }

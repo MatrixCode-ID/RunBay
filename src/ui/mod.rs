@@ -67,6 +67,9 @@ fn select_backend() {
 /// Runs the GUI until the window closes. `listener` is the bound single instance pipe.
 pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     let store = Store::open(&options.data_dir)?;
+    if let Err(e) = crate::mcp::cache::refresh(store.root()) {
+        log::warn!("cannot refresh MCP discovery cache: {e:#}");
+    }
     store.empty_trash();
     let settings = store.load_settings();
     let manager = RunManager::new(store.clone(), settings.output_line_limit);
@@ -158,7 +161,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     Ok(())
 }
 
-fn handle_connection(host: &Arc<Host>, pipe: std::fs::File) {
+fn handle_connection(host: &Arc<Host>, pipe: crate::ipc::pipe::PipeFile) {
     let mut reader = BufReader::new(pipe);
     match ipc::read_hello(&mut reader) {
         Ok(Some(Hello::Activate)) => {

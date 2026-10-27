@@ -1,11 +1,12 @@
 //! GUI side of the pipe: sessions of connected agents, access control and confirmation,
 //! tool execution, and undo of agent changes.
 
+use crate::ipc::pipe::PipeFile as File;
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -91,6 +92,7 @@ pub struct Host {
     pub settings: Arc<RwLock<Settings>>,
     ui: Arc<dyn AgentUi>,
     sessions: Mutex<HashMap<String, Session>>,
+    runtime: OnceLock<tokio::runtime::Runtime>,
 }
 
 impl Host {
@@ -107,6 +109,7 @@ impl Host {
             settings,
             ui,
             sessions: Mutex::new(HashMap::new()),
+            runtime: OnceLock::new(),
         })
     }
 
@@ -126,9 +129,8 @@ impl Host {
 
     /// Handles a session or call connection whose first message was `hello`.
     pub fn serve(self: &Arc<Self>, hello: Hello, reader: BufReader<File>) {
-        if let Some(protocol) = hello.protocol()
-            && protocol != PROTOCOL_VERSION
-        {
+        if !hello.accepted() {
+            let protocol = hello.protocol().unwrap_or_default();
             let mut file = reader.into_inner();
             let _ = write_reply(
                 &mut file,
@@ -140,6 +142,25 @@ impl Host {
         }
         match hello {
             Hello::Activate => {}
+            Hello::Stream {
+                session, resume, ..
+            } => {
+                let runtime = self.runtime.get_or_init(|| {
+                    tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .enable_all()
+                        .build()
+                        .expect("cannot start MCP runtime")
+                });
+                if let Err(e) = runtime.block_on(crate::mcp::server::serve(
+                    self.clone(),
+                    session,
+                    resume,
+                    reader,
+                )) {
+                    log::debug!("MCP stream closed: {e:#}");
+                }
+            }
             Hello::Session { session, agent, .. } => self.session(session, agent, reader),
             Hello::Call {
                 session,
@@ -156,14 +177,7 @@ impl Host {
     }
 
     fn session(&self, id: String, agent: String, mut reader: BufReader<File>) {
-        self.sessions.lock().unwrap().insert(
-            id.clone(),
-            Session {
-                agent,
-                allow_all: false,
-            },
-        );
-        self.ui.agents_changed(self.agents());
+        self.register_session(id.clone(), agent);
         if write_reply(
             reader.get_mut(),
             &Reply::Welcome {
@@ -172,13 +186,29 @@ impl Host {
         )
         .is_ok()
         {
-            // The bridge never writes again; EOF means it exited.
             let mut sink = String::new();
             while matches!(reader.read_line(&mut sink), Ok(n) if n > 0) {
                 sink.clear();
             }
         }
-        self.sessions.lock().unwrap().remove(&id);
+        self.unregister_session(&id);
+    }
+
+    /// Registers an initialized stream or legacy session for access control and agent chips.
+    pub fn register_session(&self, id: String, agent: String) {
+        self.sessions.lock().unwrap().insert(
+            id.clone(),
+            Session {
+                agent,
+                allow_all: false,
+            },
+        );
+        self.ui.agents_changed(self.agents());
+    }
+
+    /// Removes the connection's grants when the agent disconnects.
+    pub fn unregister_session(&self, id: &str) {
+        self.sessions.lock().unwrap().remove(id);
         self.ui.agents_changed(self.agents());
     }
 
@@ -205,6 +235,27 @@ impl Host {
         args: Value,
         progress: bool,
         out: &mut File,
+    ) -> Result<Value> {
+        self.execute_call(session, tool, args, &mut |count, lines| {
+            if progress {
+                let _ = write_reply(
+                    out,
+                    &Reply::Progress {
+                        progress: count,
+                        lines,
+                    },
+                );
+            }
+        })
+    }
+
+    /// Shared access, confirmation, and execution path for all pipe protocols.
+    pub fn execute_call(
+        &self,
+        session: &str,
+        tool: &str,
+        args: Value,
+        emit: &mut dyn FnMut(u64, Vec<String>),
     ) -> Result<Value> {
         let access = self.settings.read().unwrap().mcp_access;
         if access == McpAccess::Off {
@@ -240,18 +291,7 @@ impl Host {
                 }
             }
         }
-        let mut emit = |count: u64, lines: Vec<String>| {
-            if progress {
-                let _ = write_reply(
-                    out,
-                    &Reply::Progress {
-                        progress: count,
-                        lines,
-                    },
-                );
-            }
-        };
-        tools::execute(self, &agent, tool, &args, &mut emit)
+        tools::execute(self, &agent, tool, &args, emit)
     }
 
     /// Reports an agent change to the GUI.
