@@ -871,7 +871,8 @@ RunBay (GUI, single instance)  ← runs actions, stores data, updates the UI
   lazily and runs blocking confirmations/execution away from its UI/runtime threads.
 - A pipe closure fails in-flight requests with JSON-RPC error -32000,
   "RunBay restarted; retry the call". New requests are held during reconnect
-  (up to 10 seconds, starting the GUI if necessary). The bridge replays initialize
+  for up to 10 seconds, including GUI startup if needed and initialization replay.
+  The bridge replays initialize
   and initialized with resume=true; the GUI then announces tools/list_changed.
   If reconnect fails, held requests get the same error; later requests try again.
 - The named pipe is shared with single-instance activation, permits only the

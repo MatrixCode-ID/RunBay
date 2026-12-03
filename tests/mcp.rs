@@ -599,3 +599,77 @@ fn restart_fails_inflight_call_and_preserves_initialized_client() {
             .any(|n| n["method"] == "notifications/tools/list_changed")
     );
 }
+
+#[test]
+fn stalled_reconnect_fails_held_requests_and_retries_on_next_call() {
+    use runbay::ipc::pipe::{PipeServer, pipe_name};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    assert!(!client.call("list_apps", json!({})).0);
+
+    drop(instance);
+    let started = Instant::now();
+    let listener = PipeServer::bind(&pipe_name(Some(&data)).unwrap()).unwrap();
+    let (stall_seen, stalled) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let released = Mutex::new(released);
+    let first = AtomicBool::new(true);
+    std::thread::spawn(move || {
+        listener.serve(move |pipe| {
+            let mut reader = BufReader::new(pipe);
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["resume"],
+                true
+            );
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let replay: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(replay["method"], "initialize");
+            if first.swap(false, Ordering::SeqCst) {
+                stall_seen.send(()).unwrap();
+                let _ = released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(15));
+                return;
+            }
+            let response = json!({"jsonrpc":"2.0","id":replay["id"],"result":{
+                "protocolVersion":"2025-06-18","serverInfo":{"name":"RunBay"}
+            }});
+            writeln!(reader.get_mut(), "{response}").unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let notification: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(notification["method"], "notifications/initialized");
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let response = json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[]}});
+            writeln!(reader.get_mut(), "{response}").unwrap();
+            line.clear();
+            let _ = reader.read_line(&mut line);
+        });
+    });
+    stalled.recv_timeout(Duration::from_secs(3)).unwrap();
+
+    let result = client.request("tools/list", json!({}));
+    assert_eq!(result["error"]["code"], -32000);
+    assert!(started.elapsed() < Duration::from_secs(12));
+    release.send(()).unwrap();
+
+    // A new request starts a new attempt on the same MCP session.
+    let result = client.request("tools/list", json!({}));
+    assert_eq!(result["result"]["tools"], json!([]));
+}

@@ -83,9 +83,10 @@ fn result_shape(name: &str) -> &'static str {
             "Run summary: run_id, app_id, action_id, status, exit_code, start, end, source, agent, log."
         }
         "read_output" => "Output lines and paging information.",
-        "run_action" | "wait_run" | "stop_run" => {
+        "run_action" | "wait_run" => {
             "Run id and status; a waited result includes exit_code, duration, tail, and timeout state."
         }
+        "stop_run" => "The run id and stopped status.",
         "get_settings" | "update_settings" => {
             "Settings after reading or applying the supplied fields."
         }
@@ -100,11 +101,14 @@ pub(crate) fn get(topic: Option<&str>) -> Result<Value> {
     let names: Vec<_> = catalog::TOOLS.iter().map(|t| t.name).collect();
     let topics: Vec<_> = TOPICS.iter().map(|t| t.0).collect();
     let Some(topic) = topic.filter(|s| !s.trim().is_empty()) else {
+        let mut run_check = example("run_action");
+        run_check["arguments"]["action_id"] =
+            example("set_action")["arguments"]["action_id"].clone();
         return Ok(
             json!({"overview":"RunBay manages apps and PowerShell actions, captures output and history, and keeps agent activity visible in the GUI.",
             "topics":topics,"tools":names,"workflows":[
                 [example("list_apps"),example("get_app"),example("run_action"),example("read_output")],
-                [example("create_app"),example("set_action"),example("run_action")]
+                [example("create_app"),example("set_action"),run_check]
             ],"access":"Read-only tools need no confirmation in Ask first. Off refuses all tool calls. Mutations may require user approval; a denial is reported as a tool error."}),
         );
     };
@@ -154,6 +158,11 @@ mod tests {
         for (topic, _, _) in TOPICS {
             assert!(get(Some(topic)).is_ok());
         }
+        let overview = get(None).unwrap();
+        assert_eq!(
+            overview["workflows"][1][1]["arguments"]["action_id"],
+            overview["workflows"][1][2]["arguments"]["action_id"]
+        );
         assert!(
             get(None).unwrap()["tools"]
                 .as_array()

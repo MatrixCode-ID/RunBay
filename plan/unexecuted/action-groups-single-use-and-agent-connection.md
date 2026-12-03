@@ -1,17 +1,17 @@
 # Plan: Agent connection, action groups, and single-use actions
 
 - **Date:** 2026-10-25
-- **Updated:** 2026-10-27 — add MCP help for agents (user request).
-- **Status:** paused for evening handoff — Part A snapshot committed and checks passed; final review pending; Parts B/C not started
+- **Updated:** 2026-12-03 — selected as the focus plan and expanded to include four reported issues (§8).
+- **Status:** Part A final review passed; Parts B/C and the four reported issues are in execution.
 - **Ideas:** [mcp-always-connected](../../doc/ideas/mcp-always-connected.md),
   [action-groups](../../doc/ideas/action-groups.md),
   [single-use-actions](../../doc/ideas/single-use-actions.md)
 - **Specification:** §4.1, §4.2, §4.3, §5.2, §6.1–6.3, §7, §8, §14.4, §15.1,
   §15.3, §15.4.
 
-The user asked for one plan covering the three ideas. Every decision below is final;
-the executor does not ask the user anything. Anything not covered is resolved in the
-way most consistent with this plan and recorded in the execution report (§7).
+The user asked for one plan covering the three ideas. The decisions for Parts A–C
+and the four reported issues in §8 are final. Resolve implementation details
+consistently with the plan and record them in the execution report (§7).
 
 ## 1. Goals
 
@@ -34,7 +34,7 @@ way most consistent with this plan and recorded in the execution report (§7).
 | GUI checks | Offscreen only (existing offscreen tests in `tests/` use the software renderer); never take desktop focus. Visual validation of the new UI is left to the user with the checklist in §6. |
 | Specification | Each part updates `doc/specification.md` in its own commit. |
 | Release note | Each part adds its user-facing entries to `doc/ReleaseNote-Candidate/1.0.0-alpha.9.md` (`## New features`, `## Fixes`, `## Upgrade notes`, `## Summary`) in its own commit. |
-| Idea notes | Already `planned` with a link to this plan. After execution, this plan moves to `plan/executed/` with its status and report. |
+| Idea notes | The ideas for Parts A–C and the four issues in §8 are `planned`. After execution, move this plan to `plan/executed/` and update its incoming links. |
 | Dependencies | Allowed: `toml_edit` (MIT OR Apache-2.0); new features of existing crates: `serde_json/preserve_order`, `rmcp/transport-async-rw`, `tokio/{fs,io-util,time}`. Add `toml_edit` to `THIRD-PARTY-NOTICES.md` if that file lists Rust crates. No other new dependency. |
 | Icons | New Material Symbols Rounded SVGs as needed (`chevron_right`, `expand_more`, `folder`, `folder_open`, `visibility`, `visibility_off`, `auto_delete`, `drag_indicator` if useful), same source and format as the existing ones. |
 
@@ -155,6 +155,17 @@ way most consistent with this plan and recorded in the execution report (§7).
 - MCP help: an agent can discover `help`, read the overview, request a feature topic or tool reference, and follow examples for groups and single-use runs.
 
 ## 7. Execution report
+
+### Part A — final review (2026-12-03)
+
+- RunBay `check` run `20261203-083423-check-66df` passed formatting, verbose
+  Clippy, and all 105 tests, including the offscreen suites. The stalled replay
+  test verifies that a held request fails within the reconnect window and a
+  subsequent call retries successfully on the same MCP session.
+- The ten-second reconnect window covers pipe connection, GUI startup, and
+  replay I/O. The bridge checks the replay response envelope before forwarding
+  buffered requests. The overview's setup workflow now runs the configured
+  action. Real client registration and visual update checks remain in §6.
 
 ### Part A — implementation snapshot committed, checks passed, final review pending (2026-10-27)
 
@@ -286,6 +297,50 @@ work here. No automatic resumption or reminder has been scheduled.
    cleanup/retention pool, history identity changes, or single-use UI has been
    started. Update help and docs with the implementation and test it, then
    commit as planned.
-8. Only after every part is complete, mark the plan executed, move this same
-   file to plan/executed/, update references as necessary, and retain the full
-   execution report and run ids. Keep the user visual checklist in §6.
+8. Before marking the plan executed, complete Parts A–C and resolve the four
+   issues in §8. Move this file to `plan/executed/`, update its references, and
+   retain the execution report, RunBay run IDs, and the visual checklist in §6.
+
+## 8. Reported issues in scope
+
+On 2026-12-03, the user selected this plan as the focus and added the following
+four issues to its scope. The linked notes retain the reports and decisions.
+Preserve the A → B → C dependency order and verify the More menu spinner in
+the action tree delivered in Part B.
+
+| Issue | Verification to capture |
+| --- | --- |
+| [Startup panic on an invalid app definition](../../doc/ideas/errored-app-startup-panic.md) | Start with invalid `app.json` files alongside valid apps that share an `order` in a group. Verify startup completes, errored cards appear after valid cards, and the tied valid apps appear in name order. Verify the repaired order survives a restart and a later manual reorder also survives a restart. |
+| [Runs held open by lingering child processes](../../doc/ideas/lingering-child-processes.md) | Reproduce with a script that exits while a helper stays alive. Verify all three policies, exit status, and the default for existing actions. Check Stop and ownership for both managed processes and reusable auxiliaries. |
+| [Spinner for persistent custom actions](../../doc/ideas/custom-action-running-indicator.md) | Verify a Custom action configured as persistent shows the same steady indicator as Run while active and clears it when the run ends. Verify a regular Custom action still shows the busy spinner while active. |
+| [Misaligned spinner in the More menu](../../doc/ideas/more-menu-spinner-alignment.md) | Reproduce in the action overflow menu and check vertical alignment with the label and leading icon in Full, Compact, and Icon, including the More tree from Part B. |
+
+Record the verification results and RunBay run IDs in §7.
+
+### Startup app ordering
+
+On 2026-12-03, the user decided that valid apps with the same `order` are
+sorted by name and RunBay saves distinct `order` values that preserve that
+sequence. Apply this within the affected group, matching the scope of existing
+manual reordering. Keep the relative order of apps with different `order`
+values. A subsequent manual reorder becomes the saved order.
+
+The user also approved placing errored cards after valid cards. Use a total
+ordering with case-insensitive name and app ID to break ties between valid
+apps and app ID to order errored cards. Log other recoverable startup errors
+and continue startup when the affected operation can be skipped safely.
+
+### Run completion with child processes
+
+On 2026-12-03, the user approved three per-action policies for child processes.
+
+1. Wait for all child processes to exit. This preserves the existing behavior
+   and is the default for configurations that omit the setting.
+2. Finish when the script exits and terminate its remaining child processes.
+3. Finish when the script exits and allow its remaining child processes to
+   keep running.
+
+### Persistent Custom action indicator
+
+On 2026-12-03, the user approved a per-action option for persistent Custom
+actions to show the same steady running indicator as the standard Run action.

@@ -40,7 +40,7 @@ struct Bridge {
     options: BridgeOptions,
 }
 impl Bridge {
-    fn start_gui(&self) -> Result<File> {
+    fn start_gui(&self, deadline: Instant) -> Result<File> {
         let mut exe = std::env::current_exe()?;
         if exe
             .extension()
@@ -69,12 +69,18 @@ impl Bridge {
         spawn(base | CREATE_BREAKAWAY_FROM_JOB.0)
             .or_else(|_| spawn(base))
             .context("cannot start RunBay")?;
-        let deadline = Instant::now() + START_TIMEOUT;
         while Instant::now() < deadline {
-            if let Some(pipe) = pipe::connect(&self.options.pipe_name, 500)? {
+            if let Some(pipe) = pipe::connect(
+                &self.options.pipe_name,
+                pipe::remaining_ms(deadline).min(500),
+            )? {
                 return Ok(pipe);
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(150)),
+            );
         }
         bail!("RunBay did not start within 10 seconds")
     }
@@ -124,14 +130,16 @@ fn open_stream(
     initialized: Option<&str>,
     tx: &mpsc::Sender<Event>,
 ) -> Result<File> {
+    let deadline = Instant::now() + START_TIMEOUT;
     // Give the replacement process time to bind before starting another GUI.
     if resume {
         std::thread::sleep(Duration::from_millis(250));
     }
     let mut file = match pipe::connect(&bridge.options.pipe_name, 200)? {
         Some(file) => file,
-        None => bridge.start_gui()?,
+        None => bridge.start_gui(deadline)?,
     };
+    file.set_deadline(Some(deadline));
     write_line(
         &mut file,
         &json!({"type":"stream", "protocol":2, "session":session,"resume":resume}).to_string(),
@@ -147,13 +155,20 @@ fn open_stream(
             bail!("RunBay closed during initialization");
         }
         let response: Value = serde_json::from_str(&line)?;
-        if response.get("error").is_some() {
+        if response["jsonrpc"] != "2.0"
+            || response["id"] != replay["id"]
+            || response.get("error").is_some()
+            || !response["result"]["protocolVersion"].is_string()
+            || !response["result"]["serverInfo"].is_object()
+        {
             bail!("RunBay initialization failed: {response}");
         }
         if let Some(initialized) = initialized {
             write_line(&mut file, initialized)?;
         }
     }
+    file.set_deadline(None);
+    reader.get_mut().set_deadline(None);
     let tx = tx.clone();
     std::thread::spawn(move || {
         loop {
