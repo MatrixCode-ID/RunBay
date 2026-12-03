@@ -137,6 +137,16 @@ struct Server {
 }
 
 impl Server {
+    /// Clients on MCP 2026-07-28 or later send no `initialize`, so the session is
+    /// registered on its first tool request, after rmcp validates the metadata.
+    /// Keep this call in every handler that uses the session: removing it breaks
+    /// current Claude Code clients (see "MCP compatibility guards" in CLAUDE.md).
+    fn ensure_session(&self, context: &RequestContext<RoleServer>) {
+        self.host.ensure_session(&self.session, || {
+            agent_name(context.client_info().map(|info| info.name))
+        });
+    }
+
     async fn notify_resumed(&self, peer: &Peer<RoleServer>) {
         if self.resume {
             self.resume_notification
@@ -176,6 +186,13 @@ pub async fn serve(
     result
 }
 
+/// The agent name shown in the GUI: the client's name, or "Agent" when it sends none.
+fn agent_name(client: Option<String>) -> String {
+    client
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Agent".into())
+}
+
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::new(
@@ -195,14 +212,10 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, McpError> {
         let result = self.negotiate_initialize(&request)?;
-        let agent = if request.client_info.name.trim().is_empty() {
-            "Agent".into()
-        } else {
-            request.client_info.name.clone()
-        };
+        let agent = agent_name(Some(request.client_info.name.clone()));
         context.peer.set_peer_info(request);
         // The first tool call can run concurrently with the initialized notification.
-        self.host.register_session(self.session.clone(), agent);
+        self.host.initialize_session(&self.session, agent);
         Ok(result)
     }
 
@@ -213,8 +226,9 @@ impl ServerHandler for Server {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
+        self.ensure_session(&context);
         Ok(ListToolsResult::with_all_items(
             catalog::TOOLS
                 .iter()
@@ -233,6 +247,7 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        self.ensure_session(&context);
         self.notify_resumed(&context.peer).await;
         let token = context.meta.get_progress_token();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, Vec<String>)>();

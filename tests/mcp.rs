@@ -63,7 +63,7 @@ struct Client {
 }
 
 impl Client {
-    fn connect(data: &Path) -> Self {
+    fn start(data: &Path) -> Self {
         let mut child = Command::new(EXE)
             .args(["--mcp", "--headless", "--data-dir"])
             .arg(data)
@@ -74,24 +74,32 @@ impl Client {
             .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut client = Self {
+        Self {
             child,
             stdin,
             stdout,
             next_id: 1,
             notifications: Vec::new(),
-        };
-        let init = client.request(
+        }
+    }
+
+    fn connect(data: &Path) -> Self {
+        let mut client = Self::start(data);
+        client.initialize("Test Agent");
+        client
+    }
+
+    fn initialize(&mut self, name: &str) {
+        let init = self.request(
             "initialize",
             json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": { "name": "Test Agent", "version": "1.0" }
+                "clientInfo": { "name": name, "version": "1.0" }
             }),
         );
-        assert_eq!(init["result"]["serverInfo"]["name"], "RunBay");
-        client.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        client
+        assert_eq!(init["result"]["serverInfo"]["name"], "RunBay", "{init}");
+        self.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     }
 
     fn send(&mut self, message: Value) {
@@ -573,6 +581,123 @@ fn cached_discovery_does_not_start_gui() {
     );
     let name = runbay::ipc::pipe::pipe_name(Some(&data)).unwrap();
     assert!(runbay::ipc::pipe::connect(&name, 100).unwrap().is_none());
+}
+
+fn modern_meta(name: &str) -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": name, "version": "1.0" }
+    })
+}
+
+/// A modern client stays connected to the bridge while the GUI is replaced.
+#[test]
+fn client_without_initialize_can_call_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::start(&data);
+    let meta = modern_meta("Modern Agent");
+    let discover = client.request("server/discover", json!({ "_meta": meta }));
+    assert!(discover["result"].is_object(), "{discover}");
+    let (error, apps) = client.call_with_meta("list_apps", json!({}), Some(meta.clone()));
+    assert!(!error, "{apps}");
+    drop(instance);
+    let _replacement = Instance::start(&data, "unrestricted");
+    let (error, help) = client.call_with_meta("help", json!({}), Some(meta));
+    assert!(!error, "{help}");
+}
+
+#[test]
+fn late_initialize_updates_agent_name_and_keeps_grants_until_disconnect() {
+    use runbay::data::{Settings, Store};
+    use runbay::ipc::{
+        host::{AgentUi, ConfirmRequest, Decision, Host, Undo},
+        pipe, read_hello,
+    };
+    use runbay::runner::RunManager;
+    use std::sync::{Arc, RwLock, mpsc};
+
+    struct ConfirmingUi {
+        agents: mpsc::Sender<Vec<String>>,
+        confirmations: mpsc::Sender<String>,
+    }
+
+    impl AgentUi for ConfirmingUi {
+        fn confirm(&self, request: ConfirmRequest) -> Decision {
+            self.confirmations.send(request.agent).unwrap();
+            Decision::AllowAll
+        }
+
+        fn agents_changed(&self, agents: Vec<String>) {
+            let _ = self.agents.send(agents);
+        }
+
+        fn changed(&self, _: &str, _: String, _: Option<Undo>) {}
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path()).unwrap();
+    let store = Store::open(&data).unwrap();
+    let manager = RunManager::new(store.clone(), 1000);
+    let (agents_tx, agents) = mpsc::channel();
+    let (confirmations_tx, confirmations) = mpsc::channel();
+    let host = Host::new(
+        store,
+        manager,
+        Arc::new(RwLock::new(Settings::default())),
+        Arc::new(ConfirmingUi {
+            agents: agents_tx,
+            confirmations: confirmations_tx,
+        }),
+    );
+    let listener = pipe::PipeServer::bind(&pipe::pipe_name(Some(&data)).unwrap()).unwrap();
+    std::thread::spawn(move || {
+        listener.serve(move |file| {
+            let mut reader = BufReader::new(file);
+            if let Some(hello) = read_hello(&mut reader).unwrap() {
+                host.serve(hello, reader);
+            }
+        });
+    });
+
+    let timeout = Duration::from_secs(5);
+    let meta = modern_meta("Modern Agent");
+    let mut client = Client::start(&data);
+    let discover = client.request("server/discover", json!({ "_meta": meta }));
+    assert!(discover["result"].is_object(), "{discover}");
+    assert!(matches!(agents.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let tools = client.request("tools/list", json!({ "_meta": meta }));
+    assert!(tools["result"]["tools"].is_array(), "{tools}");
+    assert_eq!(agents.recv_timeout(timeout).unwrap(), ["Modern Agent"]);
+
+    let (error, created) =
+        client.call_with_meta("create_app", json!({"name": "First"}), Some(meta.clone()));
+    assert!(!error, "{created}");
+    assert_eq!(confirmations.recv_timeout(timeout).unwrap(), "Modern Agent");
+
+    client.initialize("Initialized Agent");
+    assert_eq!(agents.recv_timeout(timeout).unwrap(), ["Initialized Agent"]);
+    let (error, created) =
+        client.call_with_meta("create_app", json!({"name": "Second"}), Some(meta));
+    assert!(!error, "{created}");
+    assert!(matches!(
+        confirmations.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    drop(client);
+    assert!(agents.recv_timeout(timeout).unwrap().is_empty());
+
+    let mut client = Client::start(&data);
+    client.initialize("Initialized Agent");
+    assert_eq!(agents.recv_timeout(timeout).unwrap(), ["Initialized Agent"]);
+    let (error, created) = client.call("create_app", json!({"name": "Third"}));
+    assert!(!error, "{created}");
+    assert_eq!(
+        confirmations.recv_timeout(timeout).unwrap(),
+        "Initialized Agent"
+    );
 }
 
 #[test]

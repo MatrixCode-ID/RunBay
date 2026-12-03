@@ -225,6 +225,39 @@ RunBay will be published as open source under the **MIT license**.
   rounded surfaces, consistent item spacing, and explicit selected/interaction
   states (user decision 2026-10-25). See specification §12.
 
+## MCP compatibility guards (user decision 2026-12-03)
+
+RunBay's MCP server must keep working with both Codex and Claude (Claude Code,
+Claude Desktop). These clients use different MCP lifecycles, and a refactor
+that keeps only one of them working has already broken agents once. When
+refactoring `src/mcp/`, `src/ipc/host.rs`, or the bridge, keep every behavior
+below unless the user explicitly decides otherwise:
+
+- **Both lifecycles stay supported.** Clients with the `initialize` handshake
+  (protocol 2025-11-25 and earlier, e.g. Codex) and clients without it
+  (protocol 2026-07-28 and later, e.g. current Claude Code, which send
+  `server/discover` and carry protocol version, capabilities, and client info
+  in each request's `_meta`).
+- **Sessions are registered lazily.** `tools/list` and `tools/call` call
+  `Host::ensure_session` before using the session; `initialize` calls
+  `Host::initialize_session`, which updates the agent name without clearing an
+  existing **Allow all** grant. Do not go back to registering only in
+  `ServerHandler::initialize`: that makes every call from a client without a
+  handshake fail with "unknown session; reconnect the MCP server".
+- **The bridge stays a pass-through** with the frozen stream hello and the
+  cached `initialize`/`tools/list` answers (specification §15.1).
+- The tests `client_without_initialize_can_call_tools`,
+  `late_initialize_updates_agent_name_and_keeps_grants_until_disconnect`,
+  `legacy_bridge_can_still_call_tools`, and
+  `restart_fails_inflight_call_and_preserves_initialized_client` in
+  `tests/mcp.rs` guard these rules. Never delete, weaken, or `#[ignore]` them
+  to make a refactor pass; fix the code instead. If a change truly requires
+  different behavior, ask the user first and update this section, the
+  specification, and the tests together.
+- Finish fixes on the shared branch. A fix left only in an agent worktree or
+  an unmerged branch is lost to the next agent; tell the user when work is not
+  yet on `work-bench`.
+
 ## Code conventions
 
 - Run GUI checks in the background with offscreen rendering; do not take desktop

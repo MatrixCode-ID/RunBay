@@ -981,16 +981,18 @@ RunBay (GUI, single instance)  ← runs actions, stores data, updates the UI
 - The GUI atomically refreshes `meta/mcp-cache.json` on startup when discovery
   changes. It contains `serverInfo`, `instructions`, `capabilities`, and `tools`.
   The bridge answers supported initialization and tools/list from that cache
-  without starting the GUI. The first other request connects, replays initialization
-  and initialized, and forwards the request. With no usable cache, initialization
-  connects immediately. The bridge never builds its own tool catalog.
+  without starting the GUI. The first other request connects, replays any cached
+  initialization and initialized messages, and forwards the request. With no
+  usable cache, initialization connects immediately. The bridge never builds its
+  own tool catalog.
 - The stream is the agent session. The GUI initializes a two-worker Tokio runtime
   lazily and runs blocking confirmations/execution away from its UI/runtime threads.
 - A pipe closure fails in-flight requests with JSON-RPC error -32000,
   "RunBay restarted; retry the call". New requests are held during reconnect
   for up to 10 seconds, including GUI startup if needed and initialization replay.
-  The bridge replays initialize
-  and initialized with resume=true; the GUI then announces tools/list_changed.
+  The bridge reconnects with resume=true and replays initialize and initialized
+  when cached; a client without a handshake registers a new session on its first
+  tool request. The GUI then announces tools/list_changed.
   If reconnect fails, held requests get the same error; later requests try again.
 - The named pipe is shared with single-instance activation, permits only the
   current Windows user, and opens no network port.
@@ -1000,8 +1002,17 @@ RunBay (GUI, single instance)  ← runs actions, stores data, updates the UI
 - Development option `--headless` (with `--data-dir`): serves the pipe without a
   window, for integration tests. Confirmations are denied in this mode.
 - Several agents may be connected at the same time, each through its own bridge.
-- The agent name shown in the GUI comes from `clientInfo.name` sent in the MCP
-  `initialize` request.
+- The agent name shown in the GUI comes from `clientInfo.name` in the MCP
+  `initialize` request. A blank name is shown as "Agent".
+- Clients on MCP protocol 2026-07-28 or later can connect without `initialize`.
+  Each request carries its protocol version, client capabilities, and client
+  info in `_meta`.
+  The stream registers its session on the first `tools/list` or `tools/call`
+  using the name from `io.modelcontextprotocol/clientInfo`. A later
+  `initialize` updates the name without clearing an existing **Allow all**
+  grant. Once a tool request has selected the inline lifecycle, subsequent
+  tool requests still require `_meta`. The session and its grants end when
+  the stream closes.
 
 ### 15.2 Access setting
 

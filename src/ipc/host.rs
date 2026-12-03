@@ -194,15 +194,56 @@ impl Host {
         self.unregister_session(&id);
     }
 
-    /// Registers an initialized stream or legacy session for access control and agent chips.
+    /// Registers a legacy pipe session for access control and agent chips.
     pub fn register_session(&self, id: String, agent: String) {
         self.sessions.lock().unwrap().insert(
-            id.clone(),
+            id,
             Session {
                 agent,
                 allow_all: false,
             },
         );
+        self.ui.agents_changed(self.agents());
+    }
+
+    /// Registers the handshake name without clearing grants already given on this stream.
+    pub(crate) fn initialize_session(&self, id: &str, agent: String) {
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            match sessions.entry(id.to_owned()) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    if entry.get().agent == agent {
+                        return;
+                    }
+                    entry.get_mut().agent = agent;
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Session {
+                        agent,
+                        allow_all: false,
+                    });
+                }
+            }
+        }
+        self.ui.agents_changed(self.agents());
+    }
+
+    /// Registers a stream session that skipped `initialize` (MCP 2026-07-28 and later
+    /// carry client info per request), keeping any grants an existing session holds.
+    pub(crate) fn ensure_session(&self, id: &str, agent: impl FnOnce() -> String) {
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions.contains_key(id) {
+                return;
+            }
+            sessions.insert(
+                id.to_string(),
+                Session {
+                    agent: agent(),
+                    allow_all: false,
+                },
+            );
+        }
         self.ui.agents_changed(self.agents());
     }
 
