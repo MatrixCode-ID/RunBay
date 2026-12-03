@@ -610,6 +610,9 @@ impl Controller {
                 }
             }
         };
+        g.on_script_line_count(|script| {
+            (script.bytes().filter(|&byte| byte == b'\n').count() + 1) as i32
+        });
         g.on_cancel(with(|c| {
             *c.editor.borrow_mut() = None;
             c.ui().set_page("".into());
@@ -1277,7 +1280,7 @@ mod tests {
             (pixel.r, pixel.g, pixel.b) == (color.red(), color.green(), color.blue())
         }
         fn selected_y(pixels: &[Rgb8Pixel], color: slint::Color, x: usize) -> f32 {
-            let ys: Vec<_> = (110..650)
+            let ys: Vec<_> = (100..690)
                 .filter(|y| matches(pixels[y * 1100 + x], color))
                 .collect();
             assert!(!ys.is_empty(), "Selected navigation row must be visible");
@@ -1345,28 +1348,35 @@ mod tests {
         ui.show().unwrap();
         ui.set_page("settings".into());
         render(&ui);
-        let selected = ui.global::<crate::Theme>().get_secondary_container();
-        let first_y = selected_y(&render(&ui), selected, 100);
+        // The selected Settings category shows a primary indicator bar at its left edge;
+        // categories are 36 px rows with 4 px spacing.
+        let indicator = ui.global::<crate::Theme>().get_primary();
+        let (bar_x, row_step) = (13, 40.0);
+        let first_y = selected_y(&render(&ui), indicator, bar_x);
         for index in [3, 0, 4, 1, 2] {
-            let target = first_y + index as f32 * 52.0;
+            let target = first_y + index as f32 * row_step;
             click(&ui, 100.0, target);
             assert!(
-                (selected_y(&render(&ui), selected, 100) - target).abs() < 2.0,
+                (selected_y(&render(&ui), indicator, bar_x) - target).abs() < 2.0,
                 "Settings category {index} must select with one click"
             );
         }
-        focus_row(&ui, 20..176, 110..390);
+        focus_row(&ui, 12..196, 110..320);
         key(&ui, Key::Return);
         key(&ui, Key::DownArrow);
-        assert!((selected_y(&render(&ui), selected, 100) - (first_y + 52.0)).abs() < 2.0);
+        assert!((selected_y(&render(&ui), indicator, bar_x) - (first_y + row_step)).abs() < 2.0);
         key(&ui, Key::UpArrow);
         key(&ui, Key::Space);
-        assert!((selected_y(&render(&ui), selected, 100) - first_y).abs() < 2.0);
+        assert!((selected_y(&render(&ui), indicator, bar_x) - first_y).abs() < 2.0);
+        let selected = ui.global::<crate::Theme>().get_secondary_container();
 
         controller.open_editor(None);
         let bridge = ui.global::<EditorBridge>();
-        let first_y = selected_y(&render(&ui), selected, 550);
-        click(&ui, 500.0, first_y + 40.0);
+        // Action rows live in the middle editor panel; x = 380 is in the row select area,
+        // left of the run and visibility buttons.
+        let tree_x = 380;
+        let first_y = selected_y(&render(&ui), selected, tree_x);
+        click(&ui, tree_x as f32, first_y + 36.0);
         assert_eq!(
             bridge.get_selected_action(),
             1,
@@ -1378,7 +1388,7 @@ mod tests {
         // Return selection to the first row without changing the list model.
         bridge.invoke_select_action(0);
         render(&ui);
-        focus_row(&ui, 380..564, 110..650);
+        focus_row(&ui, 252..468, 110..670);
         key(&ui, Key::Return);
         assert_eq!(bridge.get_selected_action(), 0);
         let model = bridge.get_actions();
@@ -1394,7 +1404,7 @@ mod tests {
                 model,
                 "Selecting must preserve the model"
             );
-            assert!(selected_y(&render(&ui), selected, 550) < 650.0);
+            assert!(selected_y(&render(&ui), selected, tree_x) < 680.0);
         }
         key(&ui, Key::DownArrow);
         assert_eq!(bridge.get_selected_action(), 22);

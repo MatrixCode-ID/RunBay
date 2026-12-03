@@ -610,12 +610,8 @@ impl Controller {
         let popup = &self.modes.popup;
         popup.set_view(view.into());
         let scale = popup.window().scale_factor();
-        let (w, h) = match view {
-            "apps" => (320.0, 420.0),
-            "menu" => (250.0, 8.0 * 50.0 + 10.0),
-            _ => (300.0, 60.0),
-        };
-        let (w, h) = ((w * scale) as i32, (h * scale) as i32);
+        let w = (popup.get_popup_width() * scale) as i32;
+        let h = (popup.get_popup_height() * scale) as i32;
         let icon = window_rect(self.modes.icon.window());
         let right = self.state.borrow().icon_right;
         let x = if right {

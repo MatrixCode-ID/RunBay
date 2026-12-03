@@ -194,7 +194,7 @@ fn captions_render_in_both_themes_and_follow_layout_and_dpi() {
     let changes = Rc::new(Cell::new(0));
     let count = changes.clone();
     settings.on_changed(move || count.set(count.get() + 1));
-    click(&full_window, 890.0, 494.0);
+    click(&full_window, 935.0, 386.0);
     assert!(
         !settings.get_top_compact(),
         "pointer toggles the saved binding"
@@ -210,8 +210,8 @@ fn captions_render_in_both_themes_and_follow_layout_and_dpi() {
         std::thread::sleep(std::time::Duration::from_millis(130));
         slint::platform::update_timers_and_animations();
         let pixels = render(&full_window, "settings-keyboard-focus");
-        let count = (467..521)
-            .flat_map(|y| (860..920).map(move |x| y * 1100 + x))
+        let count = (370..402)
+            .flat_map(|y| (909..961).map(move |x| y * 1100 + x))
             .filter(|&i| {
                 let p = pixels[i];
                 (p.r, p.g, p.b) == (secondary.red(), secondary.green(), secondary.blue())
@@ -267,4 +267,35 @@ fn captions_render_in_both_themes_and_follow_layout_and_dpi() {
     slint::platform::update_timers_and_animations();
     render(&full_window, "splitter-without-history");
     assert_eq!(full.get_navigation_panel_width(), 800.0);
+
+    // Minimum logical size at 150% DPI still exposes the Settings controls.
+    full_window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+    full_window.set_size(PhysicalSize::new(960, 654));
+    full.set_page("settings".into());
+    settings.set_line_limit("10000".into());
+    render(&full_window, "settings-narrow-150-percent");
+    click(&full_window, 110.0, 345.0);
+    assert!(full.get_about_visible());
+
+    full.set_about_visible(false);
+    full.set_page("editor".into());
+    let editor = full.global::<runbay::EditorBridge>();
+    editor.set_name("Example app".into());
+    editor.set_actions(slint::ModelRc::new(slint::VecModel::from(vec![
+        runbay::EditorAction {
+            kind: "build".into(),
+            ..runbay::EditorAction::default()
+        },
+    ])));
+    editor.set_selected_entry_type("action".into());
+    editor.set_action_name("Build Win64".into());
+    editor.set_action_icon_options(slint::ModelRc::new(slint::VecModel::from(vec![
+        "Default for action".into(),
+    ])));
+    editor.set_script("Write-Host 'Build'".into());
+    render(&full_window, "editor-narrow-app-150-percent");
+    click(&full_window, 262.0, 113.0);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    slint::platform::update_timers_and_animations();
+    render(&full_window, "editor-narrow-details-150-percent");
 }

@@ -254,9 +254,25 @@ fn action_tree_exposes_eyes_filter_separator_and_hidden_run_offscreen() {
     let events = eyes.clone();
     editor.on_tree_eye(move |key| events.borrow_mut().push(key));
     snapshot(&window, "tree-eye-states");
-    click(&window, 500.0, 172.0);
+    click(&window, 350.0, 160.0);
     key(&window, slint::platform::Key::Space);
     assert_eq!(eyes.borrow().as_slice(), ["f:/Checks"]);
+
+    editor.set_name("Example app".into());
+    editor.set_working_directory(r"C:\src\example".into());
+    editor.set_actions(ModelRc::new(VecModel::from(vec![runbay::EditorAction {
+        kind: "build".into(),
+        ..runbay::EditorAction::default()
+    }])));
+    editor.set_action_icon_options(ModelRc::new(VecModel::from(vec![
+        "Default for action".into(),
+    ])));
+    editor.set_selected_entry_type("action".into());
+    editor.set_action_name("Build Win64".into());
+    editor.set_action_has_script_file(true);
+    editor.set_script("Write-Host 'Build'\r\nWrite-Host 'Done'\r\n".into());
+    editor.on_script_line_count(|script| script.split('\n').count() as i32);
+    snapshot(&window, "app-editor-desktop");
 
     full.set_page("".into());
     let app = AppRow {
@@ -418,7 +434,7 @@ fn chips_keep_filter_indices_and_history_rows_support_keyboard_selection() {
     let calls = changed.clone();
     settings.on_changed(move || calls.set(calls.get() + 1));
     snapshot(&window, "settings-light");
-    click(&window, 820.0, 280.0);
+    click(&window, 820.0, 190.0);
     let pixels = snapshot(&window, "theme-menu-light");
     let selected_color = full.global::<Theme>().get_tertiary_container();
     assert!(
@@ -442,13 +458,13 @@ fn chips_keep_filter_indices_and_history_rows_support_keyboard_selection() {
         "Escape must cancel navigation"
     );
     assert_eq!(changed.get(), 0);
-    click(&window, 820.0, 280.0);
+    click(&window, 820.0, 190.0);
     key(&window, slint::platform::Key::End);
     key(&window, slint::platform::Key::Return);
     assert_eq!(settings.get_theme_index(), 2);
     assert_eq!(changed.get(), 1);
     full.invoke_set_theme(2);
-    click(&window, 820.0, 280.0);
+    click(&window, 820.0, 190.0);
     snapshot(&window, "theme-menu-dark");
     click(&window, 400.0, 60.0);
     assert_eq!(settings.get_theme_index(), 2, "outside click must cancel");

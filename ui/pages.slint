@@ -1,8 +1,8 @@
 // Full-mode pages: the app editor, settings, the Action History flyout, and dialogs.
 
-import { TextEdit, CheckBox, ScrollView, ListView, AboutSlint } from "std-widgets.slint";
+import { TextEdit, ScrollView, ListView, AboutSlint } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { FilterChip, ConnectedButtonGroup, SegmentedList, ListItem, KeyboardRow, TextField, SymbolButton, StatusBadge, AgentChip, Avatar, DialogFrame, PillButton, ToggleSwitch, Dropdown, MenuSurface, MenuEntry, ActionTree, PanelSplitter } from "components.slint";
+import { FilterChip, ConnectedButtonGroup, SettingsSection, SettingsRow, KeyboardRow, TextField, SymbolButton, StatusBadge, AgentChip, Avatar, DialogFrame, PillButton, ToggleSwitch, Dropdown, MenuSurface, MenuEntry, ActionTree, PanelSplitter } from "components.slint";
 import { ActionTreeRow } from "types.slint";
 
 export struct EnvRow {
@@ -102,6 +102,7 @@ export global EditorBridge {
     callback action-env-added();
     callback open-external();
     callback reload-script();
+    pure callback script-line-count(string) -> int;
 }
 
 export struct AgentConnection {
@@ -168,10 +169,110 @@ component FieldLabel inherits Text {
     font-size: Theme.label-medium;
 }
 
-component SectionTitle inherits Text {
-    color: Theme.primary;
-    font-size: Theme.title-small;
-    font-weight: 600;
+component EditorHeading inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description;
+    in property <image> icon;
+    spacing: 8px;
+    Image {
+        width: 18px;
+        height: 18px;
+        source: root.icon;
+        colorize: Theme.primary;
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.primary;
+            font-size: Theme.title-small;
+            font-weight: 600;
+        }
+        if root.description != "": Text {
+            text: root.description;
+            color: Theme.on-surface-variant;
+            font-size: Theme.body-small;
+            wrap: word-wrap;
+        }
+    }
+    @children
+}
+
+component EditorField inherits Rectangle {
+    in property <string> label;
+    private property <bool> stacked: self.width < 460px;
+    min-height: root.stacked ? caption.preferred-height + 4px + field.preferred-height
+        : max(caption.preferred-height, field.preferred-height);
+    vertical-stretch: 0;
+    caption := FieldLabel {
+        text: root.label;
+        x: 0px;
+        y: root.stacked ? 0px : (root.height - self.preferred-height) / 2;
+        width: root.stacked ? root.width : 132px;
+        height: self.preferred-height;
+        wrap: word-wrap;
+    }
+    field := HorizontalLayout {
+        x: root.stacked ? 0px : 144px;
+        y: root.stacked ? caption.preferred-height + 4px : (root.height - self.height) / 2;
+        width: root.width - self.x;
+        height: self.preferred-height;
+        spacing: 8px;
+        @children
+    }
+}
+
+component ScriptEditor inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    height: 260px;
+    border-radius: Theme.control-radius;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.primary : Theme.outline;
+    clip: true;
+    forward-focus: input;
+    gutter := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 40px;
+        background: Theme.surface-container;
+        clip: true;
+        // Measure the system font in the active renderer so the gutter follows DPI.
+        private property <length> pitch: max(1px, two-lines.preferred-height - one-line.preferred-height);
+        private property <int> count: max(1, EditorBridge.script-line-count(root.text));
+        private property <int> offset: floor(max(0px, -input.content-y) / self.pitch);
+        private property <int> shown: min(max(0, self.count - self.offset), ceil(input.visible-height / self.pitch) + 1);
+        one-line := Text { text: "0"; font-family: Theme.mono-font; font-size: Theme.mono-size; visible: false; }
+        two-lines := Text { text: "0\n0"; font-family: Theme.mono-font; font-size: Theme.mono-size; visible: false; }
+        Rectangle {
+            x: 0px;
+            y: 12px;
+            height: input.visible-height;
+            clip: true;
+            for i in gutter.shown: Text {
+                x: 4px;
+                y: (gutter.offset + i) * gutter.pitch + input.content-y;
+                width: parent.width - 12px;
+                height: gutter.pitch;
+                text: (gutter.offset + i + 1) + "";
+                font-family: Theme.mono-font;
+                font-size: Theme.mono-size;
+                color: Theme.on-surface-variant;
+                horizontal-alignment: right;
+                vertical-alignment: top;
+            }
+        }
+    }
+    input := TextEdit {
+        x: 40px;
+        y: 0px;
+        width: parent.width - self.x;
+        height: parent.height;
+        accessible-label: "PowerShell script";
+        font-family: Theme.mono-font;
+        font-size: Theme.mono-size;
+        wrap: no-wrap;
+    }
 }
 
 // A key/value table for environment variables.
@@ -271,22 +372,40 @@ export component EditorPage inherits Rectangle {
     reload-script() => { EditorBridge.reload-script(); }
 
     private property <bool> confirm-folder-delete;
+    private property <bool> narrow: root.width < 900px;
+    private property <int> panel;
+    private property <length> app-width: clamp(root.width * 0.20, 208px, 320px);
+    private property <length> max-tree-width: max(190px, root.width - root.app-width - 448px);
+    private property <length> tree-width: clamp(EditorBridge.requested-tree-width, 190px, root.max-tree-width);
+    private property <length> add-menu-x;
+    private property <length> add-menu-y;
+    function show-add-menu(x: length, y: length, height: length) {
+        add-menu-x = clamp(x - root.absolute-position.x, 8px, root.width - 218px);
+        let top = y - root.absolute-position.y;
+        add-menu-y = top + height + 4px + root.add-menu-height <= root.height
+            ? top + height + 4px : max(8px, top - root.add-menu-height - 4px);
+        add-action-menu.show();
+    }
+    private property <length> add-menu-height: (1 + (EditorBridge.can-add-build ? 1 : 0)
+        + (EditorBridge.can-add-run ? 1 : 0) + (EditorBridge.can-add-build-run ? 1 : 0))
+        * (Theme.menu-row-height + 2px) + 2px;
     background: Theme.surface;
     // Swallow clicks so they do not reach the page below.
     TouchArea { }
 
     VerticalLayout {
         HorizontalLayout {
-            padding: 16px;
-            spacing: 8px;
+            padding: 12px;
+            spacing: 12px;
             SymbolButton {
-                icon: Icons.close;
-                tooltip: "Cancel";
+                icon: Icons.arrow-back;
+                tooltip: "Back";
                 clicked => { root.cancel(); }
             }
             Text {
                 text: is-new ? "Add app" : "Edit " + name;
-                font-size: Theme.title-large;
+                font-size: 24px;
+                font-weight: 600;
                 color: Theme.on-surface;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -301,6 +420,7 @@ export component EditorPage inherits Rectangle {
             }
             PillButton {
                 text: "Cancel";
+                style: "tonal";
                 clicked => { root.cancel(); }
             }
             PillButton {
@@ -309,24 +429,43 @@ export component EditorPage inherits Rectangle {
                 clicked => { root.save(); }
             }
         }
+        if root.narrow: HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 8px;
+            alignment: start;
+            ConnectedButtonGroup {
+                width: 300px;
+                labels: ["App", "Actions", "Details"];
+                selected-index <=> root.panel;
+            }
+        }
         HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-bottom: 16px;
-            spacing: 16px;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            spacing: 6px;
             vertical-stretch: 1;
 
             // App fields.
-            Rectangle {
-                width: 340px;
-                border-radius: Theme.corner-large;
+            if !root.narrow || root.panel == 0: Rectangle {
+                preferred-width: root.app-width;
+                max-width: root.narrow ? root.width : root.app-width;
+                horizontal-stretch: 1;
+                border-radius: Theme.corner-small;
+                border-width: 1px;
+                border-color: Theme.outline-variant;
                 background: Theme.surface-container-low;
                 ScrollView {
                     VerticalLayout {
                         padding: 16px;
                         spacing: 8px;
                         alignment: start;
-                        SectionTitle { text: "App"; }
+                        EditorHeading {
+                            title: "App";
+                            description: "App details and execution settings.";
+                            icon: Icons.full;
+                        }
                         FieldLabel { text: "Name"; }
                         TextField {
                             text <=> name;
@@ -364,9 +503,10 @@ export component EditorPage inherits Rectangle {
                                 text <=> working-directory;
                                 placeholder-text: "C:\\src\\my-app";
                             }
-                            PillButton {
-                                text: "Choose folder";
-                                style: "tonal";
+                            SymbolButton {
+                                icon: Icons.folder-open;
+                                tooltip: "Choose folder";
+                                size: Theme.control-height;
                                 clicked => { root.choose-folder(); }
                             }
                         }
@@ -389,14 +529,28 @@ export component EditorPage inherits Rectangle {
             }
 
             // Actions and selected entry.
-            action-tree-panel := Rectangle {
-                width: min(EditorBridge.requested-tree-width, max(200px, root.width - 660px));
-                border-radius: Theme.corner-large;
+            if !root.narrow || root.panel == 1: Rectangle {
+                preferred-width: root.tree-width;
+                max-width: root.narrow ? root.width : root.tree-width;
+                horizontal-stretch: 1;
+                border-radius: Theme.corner-small;
+                border-width: 1px;
+                border-color: Theme.outline-variant;
                 background: Theme.surface-container-low;
                 VerticalLayout {
-                    padding: 8px;
-                    spacing: 4px;
-                    SectionTitle { text: "Actions"; height: 32px; vertical-alignment: center; }
+                    padding: 12px;
+                    spacing: 8px;
+                    EditorHeading {
+                        title: "Actions";
+                        description: "Actions available in this app.";
+                        icon: Icons.rocket;
+                        SymbolButton {
+                            icon: Icons.add;
+                            tooltip: "Add action";
+                            size: 32px;
+                            clicked => { root.show-add-menu(self.absolute-position.x, self.absolute-position.y, self.height); }
+                        }
+                    }
                     ActionTree {
                         rows: EditorBridge.tree;
                         selected-key: EditorBridge.selected-key;
@@ -415,7 +569,7 @@ export component EditorPage inherits Rectangle {
                             icon: Icons.add;
                             tooltip: "Add action";
                             size: 32px;
-                            clicked => { add-action-menu.show(); }
+                            clicked => { root.show-add-menu(self.absolute-position.x, self.absolute-position.y, self.height); }
                         }
                         SymbolButton {
                             icon: Icons.folder;
@@ -443,14 +597,24 @@ export component EditorPage inherits Rectangle {
                     }
                 }
             }
-            PanelSplitter {
+            if !root.narrow: PanelSplitter {
                 tooltip: "Drag to resize action panels";
-                dragged(delta) => { EditorBridge.requested-tree-width = clamp(action-tree-panel.width + delta, 200px, max(200px, root.width - 660px)); }
+                dragged(delta) => { EditorBridge.requested-tree-width = clamp(root.tree-width + delta, 190px, root.max-tree-width); }
             }
-            Rectangle {
+            if !root.narrow || root.panel == 2: Rectangle {
                 horizontal-stretch: 1;
-                border-radius: Theme.corner-large;
-                background: Theme.surface-container-low;
+                border-radius: Theme.corner-small;
+                border-width: 1px;
+                border-color: Theme.outline-variant;
+                background: Theme.surface;
+                if EditorBridge.selected-entry-type == "" || EditorBridge.selected-entry-type == "separator": Text {
+                    x: 16px;
+                    y: 16px;
+                    width: parent.width - 32px;
+                    text: EditorBridge.selected-entry-type == "separator" ? "Separator" : "Select an action or folder to edit its details.";
+                    color: Theme.on-surface-variant;
+                    wrap: word-wrap;
+                }
                 if EditorBridge.selected-entry-type == "folder": VerticalLayout {
                     padding: 16px;
                     spacing: 8px;
@@ -471,12 +635,13 @@ export component EditorPage inherits Rectangle {
                         padding: 16px;
                         spacing: 8px;
                         alignment: start;
-                        SectionTitle { text: "Action"; }
-                        FieldLabel { text: "Action name"; }
-                        TextField { text <=> action-name; }
-                        FieldLabel { text: "Action icon"; }
-                        HorizontalLayout {
-                            spacing: 8px;
+                        EditorHeading { title: "Action"; icon: Icons.play; }
+                        EditorField {
+                            label: "Action name";
+                            TextField { label: "Action name"; text <=> action-name; }
+                        }
+                        EditorField {
+                            label: "Action icon";
                             Image {
                                 source: EditorBridge.action-has-image ? EditorBridge.action-image
                                     : EditorBridge.single-use ? Icons.auto-delete
@@ -514,7 +679,8 @@ export component EditorPage inherits Rectangle {
                             font-size: Theme.body-small;
                             wrap: word-wrap;
                         }
-                        SectionTitle { text: "Script"; }
+                        Rectangle { height: 1px; background: Theme.outline-variant; }
+                        EditorHeading { title: "Script"; icon: Icons.code; }
                         if !action-is-build-run: HorizontalLayout {
                             spacing: 8px;
                             FieldLabel {
@@ -524,27 +690,25 @@ export component EditorPage inherits Rectangle {
                             }
                             PillButton {
                                 text: "Open in external editor";
+                                style: "tonal";
                                 enabled: !is-new;
                                 clicked => { root.open-external(); }
                             }
                             PillButton {
                                 text: "Reload";
+                                style: "tonal";
                                 enabled: action-has-script-file;
                                 clicked => { root.reload-script(); }
                             }
                         }
-                        if !action-is-build-run: TextEdit {
-                            text <=> script;
-                            height: 260px;
-                            font-size: Theme.mono-size;
-                            wrap: no-wrap;
-                        }
+                        if !action-is-build-run: ScriptEditor { text <=> script; }
                         if action-is-build-run: Text {
                             text: "Build + Run runs the Build script, then the Run script when the build succeeded.";
                             color: Theme.on-surface-variant;
                             wrap: word-wrap;
                         }
-                        SectionTitle { text: "Environment"; }
+                        Rectangle { height: 1px; background: Theme.outline-variant; }
+                        EditorHeading { title: "Environment"; icon: Icons.data-object; }
                         FieldLabel { text: "Environment overrides"; }
                         EnvTable {
                             rows: action-env;
@@ -552,23 +716,30 @@ export component EditorPage inherits Rectangle {
                             removed(i) => { root.action-env-removed(i); }
                             added => { root.action-env-added(); }
                         }
-                        SectionTitle { text: "Behavior"; }
-                        FieldLabel { text: "Working directory (empty: the app's)"; }
-                        TextField {
-                            text <=> action-working-directory;
-                            placeholder-text: working-directory;
+                        Rectangle { height: 1px; background: Theme.outline-variant; }
+                        EditorHeading { title: "Behavior"; icon: Icons.settings; }
+                        EditorField {
+                            label: "Working directory (empty: the app's)";
+                            TextField {
+                                text <=> action-working-directory;
+                                placeholder-text: working-directory;
+                            }
                         }
-                        FieldLabel { text: "When the app is still running"; }
-                        Dropdown {
-                            accessible-label: "When the app is still running";
-                            model: ["Ask", "Reject", "Stop and restart", "Run in parallel"];
-                            current-index <=> when-running-index;
+                        EditorField {
+                            label: "When the app is still running";
+                            Dropdown {
+                                accessible-label: "When the app is still running";
+                                model: ["Ask", "Reject", "Stop and restart", "Run in parallel"];
+                                current-index <=> when-running-index;
+                            }
                         }
-                        FieldLabel { text: "Child processes after the script exits"; }
-                        Dropdown {
-                            accessible-label: "Child processes after the script exits";
-                            model: ["Wait for all processes", "Terminate child processes", "Keep child processes running"];
-                            current-index <=> EditorBridge.child-processes-index;
+                        EditorField {
+                            label: "Child processes after the script exits";
+                            Dropdown {
+                                accessible-label: "Child processes after the script exits";
+                                model: ["Wait for all processes", "Terminate child processes", "Keep child processes running"];
+                                current-index <=> EditorBridge.child-processes-index;
+                            }
                         }
                         if action-is-custom: HorizontalLayout {
                             spacing: 8px;
@@ -624,8 +795,8 @@ export component EditorPage inherits Rectangle {
     }
 
     add-action-menu := PopupWindow {
-        x: 280px;
-        y: max(0px, root.height - 210px);
+        x: root.add-menu-x;
+        y: root.add-menu-y;
         width: 210px;
         MenuSurface {
             dismissed => { add-action-menu.close(); }
@@ -704,137 +875,148 @@ export component SettingsPage inherits Rectangle {
     choose-data-folder() => {
         SettingsBridge.choose-data-folder();
     }
+    callback show-about();
+    function reveal-control(y: length, height: length) {
+        let top = y - settings-scroll.absolute-position.y;
+        let bottom = top + height;
+        let inset = 8px;
+        if top < inset {
+            settings-scroll.content-y = min(0px, settings-scroll.content-y + inset - top);
+        } else if bottom > settings-scroll.visible-height - inset {
+            settings-scroll.content-y = max(min(0px, settings-scroll.visible-height - settings-scroll.content-height),
+                settings-scroll.content-y + settings-scroll.visible-height - inset - bottom);
+        }
+    }
     property <int> category: 0;
-    changed category => { if category == 4 { SettingsBridge.detect-clients(); } }
+    changed category => {
+        settings-scroll.content-y = 0px;
+        if category == 4 { SettingsBridge.detect-clients(); }
+    }
     property <int> nav-focus: -1;
     property <[string]> categories: ["Appearance", "Startup & data", "Action defaults", "Updates", "Agents"];
     property <[image]> category-icons: [Icons.compact, Icons.folder, Icons.terminal, Icons.download, Icons.agent];
     property <[string]> descriptions: [
-    "Choose how RunBay looks and behaves on your desktop.",
-    "Choose when RunBay starts and where it keeps your apps and history.",
-    "Defaults for newly created actions. Edit existing actions in the app editor.",
-    "Manage automatic updates and check for a new version.",
-    "Choose what connected coding agents may do in RunBay."
+        "Customize how RunBay looks and behaves.",
+        "Choose when RunBay starts and where it keeps your apps and history.",
+        "Defaults for newly created actions. Edit existing actions in the app editor.",
+        "Manage automatic updates and check for a new version.",
+        "Connect coding agents and choose what they can do in RunBay."
     ];
     background: Theme.surface;
-    TouchArea {
-    }
+    TouchArea {}
+
     VerticalLayout {
-        padding: 20px;
-        spacing: 20px;
         HorizontalLayout {
-            spacing: 16px;
-            PillButton {
-                text: "Back";
-                style: "tonal";
-                clicked => {
-                    root.close();
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 2px;
-                Text {
-                    text: "Settings";
-                    font-size: Theme.title-large;
-                    font-weight: 600;
-                    color: Theme.on-surface;
-                }
-                Text {
-                    text: "Changes are saved automatically.";
-                    font-size: Theme.body-small;
-                    color: Theme.on-surface-variant;
-                }
-            }
-        }
-        HorizontalLayout {
-            spacing: 16px;
             vertical-stretch: 1;
             Rectangle {
-                width: 156px;
-                Rectangle {
-                    y: root.category * 52px;
-                    height: 48px;
-                    width: parent.width;
-                    border-radius: Theme.corner-full;
-                    background: Theme.secondary-container;
-                    animate y {
-                        duration: Theme.motion-fast;
-                        easing: ease-out;
-                    }
-                }
+                width: root.width < 760px ? 200px : 208px;
+                background: Theme.surface-container-low;
                 VerticalLayout {
+                    padding: 12px;
                     spacing: 4px;
                     alignment: start;
-                    for title[index] in root.categories: KeyboardRow {
-                        height: 48px;
-                        border-radius: Theme.corner-full;
-                        focus-request: root.nav-focus == index;
-                        activated => {
-                            root.category = index;
+                    HorizontalLayout {
+                        height: 36px;
+                        spacing: 8px;
+                        PillButton {
+                            text: "Back";
+                            clicked => { root.close(); }
                         }
+                        Text {
+                            text: "Settings";
+                            color: Theme.on-surface;
+                            font-size: 16px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    Text {
+                        height: 28px;
+                        text: "Preferences";
+                        color: Theme.on-surface-variant;
+                        font-size: Theme.body-small;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    for title[index] in root.categories: KeyboardRow {
+                        height: 36px;
+                        border-radius: Theme.control-radius;
+                        focus-request: root.nav-focus == index;
+                        activated => { root.category = index; }
                         moved(delta) => {
                             root.nav-focus = clamp(index + delta, 0, root.categories.length - 1);
                             root.category = root.nav-focus;
                         }
-                        animate background {
-                            duration: Theme.motion-fast;
-                            easing: ease-out;
-                        }
-                        background: nav-touch.has-hover ? Theme.surface-container-high : transparent;
-                        accessible-role: button;
+                        background: root.category == index ? Theme.primary.with-alpha(0.12)
+                            : nav-touch.has-hover ? Theme.surface-container-high : transparent;
                         accessible-label: title;
-                        accessible-action-default => {
-                            root.category = index;
+                        accessible-checkable: true;
+                        accessible-checked: root.category == index;
+                        if root.category == index: Rectangle {
+                            x: 0px;
+                            width: 3px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 2px;
+                            background: Theme.primary;
                         }
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 8px;
-                            spacing: 10px;
+                            spacing: 8px;
                             Image {
                                 source: root.category-icons[index];
-                                width: 20px;
-                                height: 20px;
+                                width: 18px;
+                                height: 18px;
                                 y: (parent.height - self.height) / 2;
-                                colorize: root.category == index ? Theme.on-secondary-container : Theme.on-surface-variant;
+                                colorize: root.category == index ? Theme.primary : Theme.on-surface-variant;
                             }
                             Text {
                                 text: title;
-                                font-size: Theme.label-medium;
+                                font-size: Theme.body-medium;
                                 font-weight: root.category == index ? 600 : 400;
-                                color: root.category == index ? Theme.on-secondary-container : Theme.on-surface-variant;
+                                color: Theme.on-surface;
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
                             }
                         }
                         nav-touch := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => {
-                                root.category = index;
-                            }
+                            clicked => { root.category = index; }
                         }
+                    }
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.outline-variant;
+                    }
+                    PillButton {
+                        text: "About RunBay";
+                        clicked => { root.show-about(); }
                     }
                 }
             }
             Rectangle {
+                width: 1px;
+                background: Theme.outline-variant;
+            }
+            settings-scroll := ScrollView {
                 horizontal-stretch: 1;
-                background: Theme.surface-container-low;
-                border-radius: Theme.corner-large;
-                settings-scroll := ScrollView {
-                    content-width: self.visible-width;
-                    VerticalLayout {
-                        padding: 20px;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    padding: 24px;
+                    alignment: start;
+                    HorizontalLayout {
                         alignment: start;
-                        HorizontalLayout {
+                        VerticalLayout {
+                            width: min(720px, settings-scroll.visible-width - 48px);
+                            spacing: 20px;
                             alignment: start;
-                            content := VerticalLayout {
-                                width: min(720px, settings-scroll.visible-width - 40px);
-                                horizontal-stretch: 1;
-                                spacing: 16px;
-                                alignment: start;
+                            VerticalLayout {
+                                spacing: 4px;
                                 Text {
                                     text: root.categories[root.category];
-                                    font-size: Theme.title-medium;
+                                    font-size: 24px;
                                     font-weight: 600;
                                     color: Theme.on-surface;
                                 }
@@ -844,464 +1026,451 @@ export component SettingsPage inherits Rectangle {
                                     font-size: Theme.body-medium;
                                     wrap: word-wrap;
                                 }
-                                if root.category == 0: VerticalLayout {
-                                    spacing: 12px;
-                                    alignment: start;
-                                    SectionTitle {
-                                        text: "Theme";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: false;
-                                            label: "Theme";
-                                            Dropdown {
-                                                accessible-label: "Theme";
-                                                width: 200px;
-                                                model: ["Follow Windows", "Light", "Dark"];
-                                                current-index <=> theme-index;
-                                                selected => {
-                                                    root.changed();
-                                                }
-                                            }
-                                        }
-                                        ListItem {
-                                            first: false;
-                                            last: true;
-                                            label: "Console theme";
-                                            hint: "Only output views; Follow uses the theme selected for the UI.";
-                                            Dropdown {
-                                                accessible-label: "Console theme";
-                                                width: 200px;
-                                                model: ["Follow UI", "Light", "Dark"];
-                                                current-index <=> console-theme-index;
-                                                selected => {
-                                                    root.changed();
-                                                }
+                            }
+                            if root.category == 0: VerticalLayout {
+                                spacing: 20px;
+                                alignment: start;
+                                SettingsSection {
+                                    title: "Interface";
+                                    SettingsRow {
+                                        label: "Theme";
+                                        hint: "Application color scheme";
+                                        Dropdown {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Theme";
+                                            width: 200px;
+                                            model: ["Follow Windows", "Light", "Dark"];
+                                            current-index <=> theme-index;
+                                            selected => {
+                                                root.changed();
                                             }
                                         }
                                     }
-                                    SectionTitle {
-                                        text: "Floating window";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: false;
-                                            label: "Floating icon size";
-                                            Dropdown {
-                                                accessible-label: "Floating icon size";
-                                                width: 200px;
-                                                model: ["Small (40 px)", "Medium (56 px)", "Large (72 px)"];
-                                                current-index <=> icon-size-index;
-                                                selected => {
-                                                    root.changed();
-                                                }
-                                            }
-                                        }
-                                        ListItem {
-                                            first: false;
-                                            last: false;
-                                            label: "Always on top in Compact mode";
-                                            ToggleSwitch {
-                                                accessible-label: "Always on top in Compact mode";
-                                                checked <=> top-compact;
-                                                toggled => {
-                                                    root.changed();
-                                                }
-                                            }
-                                        }
-                                        ListItem {
-                                            first: false;
-                                            last: true;
-                                            label: "Always on top in Icon mode";
-                                            ToggleSwitch {
-                                                accessible-label: "Always on top in Icon mode";
-                                                checked <=> top-icon;
-                                                toggled => {
-                                                    root.changed();
-                                                }
+                                    SettingsRow {
+                                        label: "Console theme";
+                                        hint: "Applies to output views only.";
+                                        Dropdown {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Console theme";
+                                            width: 200px;
+                                            model: ["Follow UI", "Light", "Dark"];
+                                            current-index <=> console-theme-index;
+                                            selected => {
+                                                root.changed();
                                             }
                                         }
                                     }
-                                    SectionTitle {
-                                        text: "Taskbar";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: false;
-                                            label: "Taskbar icon in Full mode";
-                                            hint: "When off, use the tray icon to open RunBay.";
-                                            ToggleSwitch {
-                                                accessible-label: "Taskbar icon in Full mode";
-                                                checked <=> taskbar-full;
-                                                toggled => {
-                                                    root.changed();
-                                                }
-                                            }
-                                        }
-                                        ListItem {
-                                            first: false;
-                                            last: true;
-                                            label: "Taskbar icon in Compact mode";
-                                            hint: "When off, use the tray icon to open RunBay.";
-                                            ToggleSwitch {
-                                                accessible-label: "Taskbar icon in Compact mode";
-                                                checked <=> taskbar-compact;
-                                                toggled => {
-                                                    root.changed();
-                                                }
+                                }
+                                SettingsSection {
+                                    title: "Floating window";
+                                    SettingsRow {
+                                        label: "Floating icon size";
+                                        Dropdown {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Floating icon size";
+                                            width: 200px;
+                                            model: ["Small (40 px)", "Medium (56 px)", "Large (72 px)"];
+                                            current-index <=> icon-size-index;
+                                            selected => {
+                                                root.changed();
                                             }
                                         }
                                     }
-                                    SectionTitle {
-                                        text: "Output";
+                                    SettingsRow {
+                                        label: "Always on top in Compact mode";
+                                        ToggleSwitch {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Always on top in Compact mode";
+                                            checked <=> top-compact;
+                                            toggled => {
+                                                root.changed();
+                                            }
+                                        }
                                     }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: true;
+                                    SettingsRow {
+                                        label: "Always on top in Icon mode";
+                                        ToggleSwitch {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Always on top in Icon mode";
+                                            checked <=> top-icon;
+                                            toggled => {
+                                                root.changed();
+                                            }
+                                        }
+                                    }
+                                }
+                                SettingsSection {
+                                    title: "Taskbar";
+                                    SettingsRow {
+                                        label: "Show taskbar icon in Full mode";
+                                        ToggleSwitch {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Show taskbar icon in Full mode";
+                                            checked <=> taskbar-full;
+                                            toggled => {
+                                                root.changed();
+                                            }
+                                        }
+                                    }
+                                    SettingsRow {
+                                        label: "Show taskbar icon in Compact mode";
+                                        ToggleSwitch {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Show taskbar icon in Compact mode";
+                                            checked <=> taskbar-compact;
+                                            toggled => {
+                                                root.changed();
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: "When disabled, use the system tray to open RunBay.";
+                                        color: Theme.on-surface-variant;
+                                        font-size: Theme.body-small;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                SettingsSection {
+                                    title: "Output";
+                                    SettingsRow {
+                                        label: "On-screen output line limit";
+                                        hint: "Limits the displayed lines per run. Log files retain the full output.";
+                                        TextField {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            width: 200px;
                                             label: "On-screen output line limit";
-                                            hint: "Lines kept on screen per run; the log file stays complete.";
-                                            TextField {
-                                                width: 200px;
-                                                text <=> line-limit;
-                                                input-type: number;
-                                                edited => {
-                                                    root.changed();
-                                                }
+                                            text <=> line-limit;
+                                            input-type: number;
+                                            edited => {
+                                                root.changed();
                                             }
                                         }
                                     }
                                 }
-                                if root.category == 1: VerticalLayout {
-                                    spacing: 12px;
-                                    alignment: start;
-                                    SectionTitle {
-                                        text: "Startup";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: true;
-                                            label: "Load with Windows";
-                                            hint: "Starts RunBay at sign-in in the last mode and position.";
-                                            ToggleSwitch {
-                                                accessible-label: "Load with Windows";
-                                                checked <=> autostart;
-                                                toggled => {
-                                                    root.changed();
-                                                }
-                                            }
-                                        }
-                                    }
-                                    SectionTitle {
-                                        text: "Data";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: true;
-                                            label: "Use another data folder";
-                                            hint: data-hint;
-                                            CheckBox {
-                                                accessible-label: "Use another data folder";
-                                                checked <=> data-custom;
-                                                enabled: !data-locked;
-                                                toggled => {
-                                                    root.data-custom-toggled();
-                                                }
-                                            }
-                                            PillButton {
-                                                text: "Choose folder";
-                                                style: "tonal";
-                                                enabled: data-custom && !data-locked;
-                                                clicked => {
-                                                    root.choose-data-folder();
-                                                }
+                            }
+                            if root.category == 1: VerticalLayout {
+                                spacing: 20px;
+                                alignment: start;
+                                SettingsSection {
+                                    title: "Startup";
+                                    SettingsRow {
+                                        label: "Load with Windows";
+                                        hint: "Starts RunBay at sign-in in the last mode and position.";
+                                        ToggleSwitch {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Load with Windows";
+                                            checked <=> autostart;
+                                            toggled => {
+                                                root.changed();
                                             }
                                         }
                                     }
                                 }
-                                if root.category == 2: VerticalLayout {
-                                    spacing: 12px;
-                                    alignment: start;
-                                    SectionTitle {
-                                        text: "Running";
+                                SettingsSection {
+                                    title: "Data";
+                                    SettingsRow {
+                                        label: "Use another data folder";
+                                        hint: data-hint;
+                                        ToggleSwitch {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Use another data folder";
+                                            checked <=> data-custom;
+                                            enabled: !data-locked;
+                                            toggled => {
+                                                root.data-custom-toggled();
+                                            }
+                                        }
+                                        PillButton {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            text: "Choose folder";
+                                            style: "tonal";
+                                            enabled: data-custom && !data-locked;
+                                            clicked => {
+                                                root.choose-data-folder();
+                                            }
+                                        }
                                     }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: true;
-                                            label: "When the app is still running";
-                                            Dropdown {
-                                                accessible-label: "Default when the app is still running";
-                                                width: 200px;
-                                                model: ["Ask", "Reject", "Stop and restart", "Run in parallel"];
-                                                current-index <=> when-running-index;
+                                }
+                            }
+                            if root.category == 2: VerticalLayout {
+                                spacing: 20px;
+                                alignment: start;
+                                SettingsSection {
+                                    title: "Running";
+                                    SettingsRow {
+                                        label: "When the app is still running";
+                                        Dropdown {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Default when the app is still running";
+                                            width: 200px;
+                                            model: ["Ask", "Reject", "Stop and restart", "Run in parallel"];
+                                            current-index <=> when-running-index;
+                                            selected => {
+                                                root.changed();
+                                            }
+                                        }
+                                    }
+                                }
+                                SettingsSection {
+                                    title: "History retention";
+                                    SettingsRow {
+                                        label: "Build";
+                                        VerticalLayout {
+                                            spacing: 8px;
+                                            ConnectedButtonGroup {
+                                                focused(y, height) => { root.reveal-control(y, height); }
+                                                labels: ["Off", "Last N", "Forever"];
+                                                selected-index <=> retention-build;
                                                 selected => {
                                                     root.changed();
                                                 }
                                             }
-                                        }
-                                    }
-                                    SectionTitle {
-                                        text: "History retention";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: false;
-                                            label: "Build";
-                                            VerticalLayout {
+                                            if retention-build == 1: HorizontalLayout {
+                                                alignment: start;
                                                 spacing: 8px;
-                                                ConnectedButtonGroup {
-                                                    labels: ["Off", "Last N", "Forever"];
-                                                    selected-index <=> retention-build;
-                                                    selected => {
+                                                TextField {
+                                                    focused(y, height) => { root.reveal-control(y, height); }
+                                                    width: 80px;
+                                                    text <=> count-build;
+                                                    input-type: number;
+                                                    edited => {
                                                         root.changed();
                                                     }
                                                 }
-                                                if retention-build == 1: HorizontalLayout {
-                                                    alignment: start;
-                                                    spacing: 8px;
-                                                    TextField {
-                                                        width: 80px;
-                                                        text <=> count-build;
-                                                        input-type: number;
-                                                        edited => {
-                                                            root.changed();
-                                                        }
-                                                    }
-                                                    Text {
-                                                        text: "runs";
-                                                        color: Theme.on-surface-variant;
-                                                        font-size: Theme.body-small;
-                                                        vertical-alignment: center;
-                                                    }
+                                                Text {
+                                                    text: "runs";
+                                                    color: Theme.on-surface-variant;
+                                                    font-size: Theme.body-small;
+                                                    vertical-alignment: center;
                                                 }
-                                            }
-                                        }
-                                        ListItem {
-                                            first: false;
-                                            last: false;
-                                            label: "Run";
-                                            VerticalLayout {
-                                                spacing: 8px;
-                                                ConnectedButtonGroup {
-                                                    labels: ["Off", "Last N", "Forever"];
-                                                    selected-index <=> retention-run;
-                                                    selected => {
-                                                        root.changed();
-                                                    }
-                                                }
-                                                if retention-run == 1: HorizontalLayout {
-                                                    alignment: start;
-                                                    spacing: 8px;
-                                                    TextField {
-                                                        width: 80px;
-                                                        text <=> count-run;
-                                                        input-type: number;
-                                                        edited => {
-                                                            root.changed();
-                                                        }
-                                                    }
-                                                    Text {
-                                                        text: "runs";
-                                                        color: Theme.on-surface-variant;
-                                                        font-size: Theme.body-small;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        ListItem {
-                                            first: false;
-                                            last: false;
-                                            label: "Build + Run";
-                                            VerticalLayout {
-                                                spacing: 8px;
-                                                ConnectedButtonGroup {
-                                                    labels: ["Off", "Last N", "Forever"];
-                                                    selected-index <=> retention-build-run;
-                                                    selected => {
-                                                        root.changed();
-                                                    }
-                                                }
-                                                if retention-build-run == 1: HorizontalLayout {
-                                                    alignment: start;
-                                                    spacing: 8px;
-                                                    TextField {
-                                                        width: 80px;
-                                                        text <=> count-build-run;
-                                                        input-type: number;
-                                                        edited => {
-                                                            root.changed();
-                                                        }
-                                                    }
-                                                    Text {
-                                                        text: "runs";
-                                                        color: Theme.on-surface-variant;
-                                                        font-size: Theme.body-small;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        ListItem {
-                                            first: false;
-                                            last: false;
-                                            label: "Custom";
-                                            VerticalLayout {
-                                                spacing: 8px;
-                                                ConnectedButtonGroup {
-                                                    labels: ["Off", "Last N", "Forever"];
-                                                    selected-index <=> retention-custom;
-                                                    selected => {
-                                                        root.changed();
-                                                    }
-                                                }
-                                                if retention-custom == 1: HorizontalLayout {
-                                                    alignment: start;
-                                                    spacing: 8px;
-                                                    TextField {
-                                                        width: 80px;
-                                                        text <=> count-custom;
-                                                        input-type: number;
-                                                        edited => {
-                                                            root.changed();
-                                                        }
-                                                    }
-                                                    Text {
-                                                        text: "runs";
-                                                        color: Theme.on-surface-variant;
-                                                        font-size: Theme.body-small;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        ListItem {
-                                            last: true;
-                                            label: "Single-use runs kept per app";
-                                            hint: "Keep the newest 1–1000 runs";
-                                            TextField {
-                                                width: 80px;
-                                                text <=> SettingsBridge.single-use-history;
-                                                input-type: number;
-                                                edited => { root.changed(); }
                                             }
                                         }
                                     }
-                                }
-                                if root.category == 3: VerticalLayout {
-                                    spacing: 12px;
-                                    alignment: start;
-                                    SectionTitle {
-                                        text: "Automatic updates";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: true;
-                                            label: "Update automatically";
-                                            hint: update-status;
-                                            ToggleSwitch {
-                                                accessible-label: "Update automatically";
-                                                checked <=> auto-update;
-                                                toggled => {
+                                    SettingsRow {
+                                        label: "Run";
+                                        VerticalLayout {
+                                            spacing: 8px;
+                                            ConnectedButtonGroup {
+                                                focused(y, height) => { root.reveal-control(y, height); }
+                                                labels: ["Off", "Last N", "Forever"];
+                                                selected-index <=> retention-run;
+                                                selected => {
                                                     root.changed();
                                                 }
                                             }
-                                        }
-                                    }
-                                    SectionTitle {
-                                        text: "Manual check";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: true;
-                                            label: "Check for updates";
-                                            PillButton {
-                                                text: "Check now";
-                                                style: "tonal";
-                                                clicked => {
-                                                    root.check-updates();
+                                            if retention-run == 1: HorizontalLayout {
+                                                alignment: start;
+                                                spacing: 8px;
+                                                TextField {
+                                                    focused(y, height) => { root.reveal-control(y, height); }
+                                                    width: 80px;
+                                                    text <=> count-run;
+                                                    input-type: number;
+                                                    edited => {
+                                                        root.changed();
+                                                    }
+                                                }
+                                                Text {
+                                                    text: "runs";
+                                                    color: Theme.on-surface-variant;
+                                                    font-size: Theme.body-small;
+                                                    vertical-alignment: center;
                                                 }
                                             }
                                         }
                                     }
+                                    SettingsRow {
+                                        label: "Build + Run";
+                                        VerticalLayout {
+                                            spacing: 8px;
+                                            ConnectedButtonGroup {
+                                                focused(y, height) => { root.reveal-control(y, height); }
+                                                labels: ["Off", "Last N", "Forever"];
+                                                selected-index <=> retention-build-run;
+                                                selected => {
+                                                    root.changed();
+                                                }
+                                            }
+                                            if retention-build-run == 1: HorizontalLayout {
+                                                alignment: start;
+                                                spacing: 8px;
+                                                TextField {
+                                                    focused(y, height) => { root.reveal-control(y, height); }
+                                                    width: 80px;
+                                                    text <=> count-build-run;
+                                                    input-type: number;
+                                                    edited => {
+                                                        root.changed();
+                                                    }
+                                                }
+                                                Text {
+                                                    text: "runs";
+                                                    color: Theme.on-surface-variant;
+                                                    font-size: Theme.body-small;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SettingsRow {
+                                        label: "Custom";
+                                        VerticalLayout {
+                                            spacing: 8px;
+                                            ConnectedButtonGroup {
+                                                focused(y, height) => { root.reveal-control(y, height); }
+                                                labels: ["Off", "Last N", "Forever"];
+                                                selected-index <=> retention-custom;
+                                                selected => {
+                                                    root.changed();
+                                                }
+                                            }
+                                            if retention-custom == 1: HorizontalLayout {
+                                                alignment: start;
+                                                spacing: 8px;
+                                                TextField {
+                                                    focused(y, height) => { root.reveal-control(y, height); }
+                                                    width: 80px;
+                                                    text <=> count-custom;
+                                                    input-type: number;
+                                                    edited => {
+                                                        root.changed();
+                                                    }
+                                                }
+                                                Text {
+                                                    text: "runs";
+                                                    color: Theme.on-surface-variant;
+                                                    font-size: Theme.body-small;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SettingsRow {
+                                        label: "Single-use runs kept per app";
+                                        hint: "Keep the newest 1–1000 runs";
+                                        TextField {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            width: 80px;
+                                            label: "Single-use runs kept per app";
+                                            text <=> SettingsBridge.single-use-history;
+                                            input-type: number;
+                                            edited => { root.changed(); }
+                                        }
+                                    }
                                 }
-                                if root.category == 4: VerticalLayout {
-                                    spacing: 12px;
-                                    alignment: start;
-                                    SectionTitle { text: "Connect"; }
+                            }
+                            if root.category == 3: VerticalLayout {
+                                spacing: 20px;
+                                alignment: start;
+                                SettingsSection {
+                                    title: "Automatic updates";
+                                    SettingsRow {
+                                        label: "Update automatically";
+                                        hint: update-status;
+                                        ToggleSwitch {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Update automatically";
+                                            checked <=> auto-update;
+                                            toggled => {
+                                                root.changed();
+                                            }
+                                        }
+                                    }
+                                }
+                                SettingsSection {
+                                    title: "Manual check";
+                                    SettingsRow {
+                                        label: "Check for updates";
+                                        PillButton {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            text: "Check now";
+                                            style: "tonal";
+                                            clicked => {
+                                                root.check-updates();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.category == 4: VerticalLayout {
+                                spacing: 20px;
+                                alignment: start;
+                                SettingsSection {
+                                    title: "Connect";
                                     Text {
                                         text: SettingsBridge.clients-busy ? "Checking client configuration…" : "Register RunBay with your coding agent.";
                                         color: Theme.on-surface-variant;
                                         wrap: word-wrap;
                                     }
-                                    SegmentedList {
-                                        for client[index] in SettingsBridge.clients: ListItem {
-                                            first: index == 0;
-                                            last: index == 2;
-                                            label: client.name;
-                                            hint: client.detail;
-                                            PillButton {
-                                                text: client.reconnect ? "Reconnect" : "Connect";
-                                                style: "tonal";
-                                                enabled: !SettingsBridge.clients-busy;
-                                                clicked => { SettingsBridge.connect-client(index); }
+                                    for client[index] in SettingsBridge.clients: SettingsRow {
+                                        label: client.name;
+                                        hint: client.detail;
+                                        PillButton {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            text: client.reconnect ? "Reconnect" : "Connect";
+                                            style: "tonal";
+                                            enabled: !SettingsBridge.clients-busy;
+                                            clicked => { SettingsBridge.connect-client(index); }
+                                        }
+                                    }
+                                }
+                                SettingsSection {
+                                    title: "MCP access";
+                                    SettingsRow {
+                                        label: "MCP access";
+                                        hint: mcp-index == 0 ? "Every agent request is refused." : mcp-index == 1 ? "Agents can read apps and runs. RunBay asks before an agent runs, stops, or changes anything." : "Agents can run, stop, and change apps and actions without asking.";
+                                        Dropdown {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "MCP access";
+                                            width: 200px;
+                                            model: ["Off", "Ask first", "Unrestricted"];
+                                            current-index <=> mcp-index;
+                                            selected => {
+                                                root.changed();
                                             }
                                         }
                                     }
-                                    SectionTitle {
-                                        text: "MCP access";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: true;
-                                            label: "MCP access";
-                                            hint: mcp-index == 0 ? "Every agent request is refused." : mcp-index == 1 ? "Agents can read apps and runs. RunBay asks before an agent runs, stops, or changes anything." : "Agents can run, stop, and change apps and actions without asking.";
-                                            Dropdown {
-                                                accessible-label: "MCP access";
-                                                width: 200px;
-                                                model: ["Off", "Ask first", "Unrestricted"];
-                                                current-index <=> mcp-index;
-                                                selected => {
-                                                    root.changed();
-                                                }
-                                            }
-                                        }
-                                    }
-                                    SectionTitle {
-                                        text: "Setup";
-                                    }
-                                    SegmentedList {
-                                        ListItem {
-                                            first: true;
-                                            last: true;
-                                            label: "MCP setup";
-                                            hint: "Copy setup instructions to paste into your coding agent.";
-                                            PillButton {
-                                                text: "Copy MCP setup instructions";
-                                                style: "tonal";
-                                                clicked => {
-                                                    SettingsBridge.copy-mcp-setup();
-                                                }
+                                }
+                                SettingsSection {
+                                    title: "Setup";
+                                    SettingsRow {
+                                        label: "MCP setup";
+                                        hint: "Copy setup instructions to paste into your coding agent.";
+                                        PillButton {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            text: "Copy MCP setup instructions";
+                                            style: "tonal";
+                                            clicked => {
+                                                SettingsBridge.copy-mcp-setup();
                                             }
                                         }
                                     }
                                 }
                             }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                            }
                         }
                     }
+                }
+            }
+        }
+        Rectangle {
+            height: 28px;
+            background: Theme.surface-container-low;
+            Rectangle { y: 0px; height: 1px; background: Theme.outline-variant; }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                Text {
+                    text: "RunBay";
+                    color: Theme.on-surface-variant;
+                    font-size: Theme.body-small;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: "Changes are saved automatically.";
+                    color: Theme.on-surface-variant;
+                    font-size: Theme.body-small;
+                    vertical-alignment: center;
                 }
             }
         }

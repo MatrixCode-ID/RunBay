@@ -9,7 +9,7 @@ export global Theme {
     out property <bool> dark: native-background.red < 128;
 
     // Color roles (M3 baseline, tuned for RunBay).
-    out property <color> primary: dark ? #d0bcff : #6750a4;
+    out property <color> primary: dark ? #bba3f5 : #7053b4;
     out property <color> on-primary: dark ? #381e72 : #ffffff;
     out property <color> primary-container: dark ? #4f378b : #eaddff;
     out property <color> on-primary-container: dark ? #eaddff : #21005d;
@@ -26,17 +26,17 @@ export global Theme {
     out property <color> error-container: dark ? #8c1d18 : #f9dedc;
     out property <color> success: dark ? #7dd98f : #1e7b34;
     out property <color> success-container: dark ? #1f4d2a : #c8f2cf;
-    out property <color> surface: dark ? #141218 : #fef7ff;
-    out property <color> surface-dim: dark ? #141218 : #ded8e1;
-    out property <color> surface-container-lowest: dark ? #0f0d13 : #ffffff;
-    out property <color> surface-container-low: dark ? #1d1b20 : #f7f2fa;
-    out property <color> surface-container: dark ? #211f26 : #f3edf7;
-    out property <color> surface-container-high: dark ? #2b2930 : #ece6f0;
-    out property <color> surface-container-highest: dark ? #36343b : #e6e0e9;
-    out property <color> on-surface: dark ? #e6e0e9 : #1d1b20;
-    out property <color> on-surface-variant: dark ? #cac4d0 : #49454f;
+    out property <color> surface: dark ? #191a20 : #ffffff;
+    out property <color> surface-dim: dark ? #191a20 : #e0e0e6;
+    out property <color> surface-container-lowest: dark ? #15161b : #ffffff;
+    out property <color> surface-container-low: dark ? #202127 : #f6f6f9;
+    out property <color> surface-container: dark ? #292a32 : #f0f0f4;
+    out property <color> surface-container-high: dark ? #303139 : #eaeaef;
+    out property <color> surface-container-highest: dark ? #35363f : #e0e0e6;
+    out property <color> on-surface: dark ? #e8e8ed : #202127;
+    out property <color> on-surface-variant: dark ? #a4a4b0 : #62636f;
     out property <color> outline: dark ? #938f99 : #79747e;
-    out property <color> outline-variant: dark ? #49454f : #cac4d0;
+    out property <color> outline-variant: dark ? #35363f : #e0e0e6;
     out property <color> scrim: #000000;
     out property <color> inverse-surface: dark ? #e6e0e9 : #322f35;
     out property <color> inverse-on-surface: dark ? #322f35 : #f5eff7;
@@ -51,6 +51,13 @@ export global Theme {
     out property <color> console-selection: console-dark ? #3b354c : #dcd3ed;
     out property <string> mono-font: "Cascadia Mono";
     out property <length> mono-size: 13px;
+
+    // Desktop controls use logical pixels and scale with the window DPI.
+    out property <length> control-height: 36px;
+    out property <length> control-radius: 6px;
+    out property <length> menu-row-height: 36px;
+    out property <length> switch-width: 36px;
+    out property <length> switch-height: 20px;
 
     // Type scale.
     out property <length> title-large: 22px;
@@ -157,6 +164,7 @@ export global Icons {
     out property <image> visibility-off: @image-url("icons/visibility_off.svg");
     out property <image> auto-delete: @image-url("icons/auto_delete.svg");
     out property <image> drag-indicator: @image-url("icons/drag_indicator.svg");
+    out property <image> arrow-back: @image-url("icons/arrow_back.svg");
     out property <image> chevron-right: @image-url("icons/chevron_right.svg");
     out property <image> refresh: @image-url("icons/refresh.svg");
     out property <image> logo: @image-url("logo/runbay.svg");

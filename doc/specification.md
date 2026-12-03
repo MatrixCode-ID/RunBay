@@ -535,28 +535,29 @@ App editor dialog (from Full; Compact/Icon open Full for this):
 
 ## 8. Settings
 
-Settings has a persistent Back button and category navigation: Appearance,
-Startup & data, Action defaults, Updates, and Agents. Each setting keeps its
-label, explanation, and controls together. The header explains that changes are
-saved automatically. Default when-running and per-action retention values apply
-to newly created actions. Use the editor to change an existing action. The
-single-use history limit applies to each app's history pool.
+Settings uses a neutral split layout with a persistent Back button and a
+200–208 px sidebar. Appearance, Startup & data, Action defaults, Updates, and
+Agents use 36 px navigation rows with 18 px icons and a purple selected
+indicator. About RunBay opens the existing About dialog. A persistent footer
+explains automatic saving.
 
-The page heading is title-large; category headings are title-medium. Content is
-left-aligned in a column no wider than 720 px. Navigation uses 48 px pill
-indicators; Tab traverses controls and Up/Down selects adjacent categories.
-Categories select on the first mouse click without
-acquiring keyboard focus. Repeated Up/Down presses in the editor retain focus
-and scroll the selected action into view.
-Each titled group is an Expressive segmented list: 2 px gaps, 16 px outer
-corners, 4 px inner corners, surface-colored items, 16 px horizontal insets,
-body-large labels and optional body-small hints. Density -2 minimum heights
-are 48 px for one line and 64 px for two lines; items grow to fit controls and
-wrapped hints. Controls trail labels, moving below them under 480 px.
+The active category has a 24 px semibold heading and a short description.
+Content is left-aligned, uses 24 px padding, and is capped at 720 px. Flat
+sections use 14 px headings, 1 px dividers, and rows with 44–52 px minimum
+heights. Rows grow with wrapped hints or multiple controls. Below 400 px of
+content width, controls move beneath their labels. Tab traverses the controls
+and reveals the focused control when it falls outside the scroll area.
+Up/Down selects adjacent categories from the sidebar. Categories select on the
+first mouse click without acquiring keyboard focus. Returning to a category
+starts at the top of its content.
+
+Default when-running and per-action retention values apply to newly created
+actions. Use the editor to change an existing action. The single-use history
+limit applies to each app's history pool.
 
 Groups by category:
 
-- Appearance: Theme (application and console), Floating window (icon size and
+- Appearance: Interface (application and console themes), Floating window (icon size and
   Compact/Icon always-on-top), Taskbar (Full/Compact), Output (line limit).
 - Startup & data: Startup (Load with Windows), Data (custom folder and chooser).
 - Action defaults: Running (when still running), History retention (Build, Run,
@@ -579,16 +580,20 @@ Groups by category:
 Retention in Settings and the editor uses a connected button group with
 Off / Last N / Forever. Only Last N shows a count field followed by "runs";
 there is no clear button. Stored values, parsing and retention semantics stay
-unchanged. Text fields and selection dropdowns use 48 px outlined controls with
-4 px corners and primary focus outlines. Dropdowns open the shared Expressive
+unchanged. Text fields and selection dropdowns use 36 px outlined controls with
+6 px corners and primary focus outlines. Dropdowns open the shared Expressive
 vertical menu described in §12.
 The wrapper supports editing, selection, clipboard shortcuts, horizontal
 scrolling and an editing context menu.
 
-The app editor keeps three columns with section titles and FieldLabel labels.
-Action details have Script, Environment, and Behavior sections; Behavior holds
-working directory, when-running and retention. Save is filled, Cancel is text,
-Choose/Image/folder controls are tonal, and Remove/Add variable are text buttons.
+The app editor uses three bordered panels for App, Actions, and the selected
+entry. Below 900 px, App, Actions, and Details use a panel selector. The
+desktop action panel remains resizable. The selected action shows its name and
+icon above the Script, Environment, and Behavior sections. The script gutter
+shows line numbers and follows vertical scrolling. The external editor and
+reload controls use the existing script operations. Behavior groups working
+directory, when-running, child processes, and retention. Save is filled and
+Cancel is tonal. Remove and Add variable use text buttons.
 
 The Full navigation header has a single theme button at the right of the RunBay
 title. Clicking cycles **System → Light → Dark → System**, saves the choice, and
@@ -695,9 +700,9 @@ overload rendering.
 
 - Based on Slint's built-in `material` style, extended with RunBay tokens: M3
   color roles (primary, secondary, tertiary, surface container, error) for
-  Light/Dark, the M3 type scale, and **Expressive shapes** (large corners, main
-  action buttons shaped as pills/rounded squares that morph when pressed).
-- Settings switches use RunBay color roles: selected tracks use primary and
+  Light/Dark, Segoe UI typography, neutral desktop surfaces, and a purple
+  primary accent. App action icons retain their Expressive shape transitions.
+- Shared switches use 36 × 20 px tracks. Selected tracks use primary and
   selected thumbs use on-primary for clear contrast in both Light and Dark.
   Unselected switches use surface-container-highest with outline borders/thumbs.
 - Selection dropdowns in Settings, the app editor, and History filters, plus
@@ -707,11 +712,10 @@ overload rendering.
   case-sensitive folder paths, and 1 px separators in 9 px rows. Status icons
   sit on the row centerline with the label and leading icon. The editor keeps
   a fixed trailing eye column, revealing a visible eye on hover or focus.
-  Surfaces use surface-container-low, 16 px outer corners and elevation; items
-  have 48 px targets, 2 px gaps/insets, 12 px horizontal padding, 20 px icons,
-  and label-large text (14 px, weight 500). Selected entries use
-  tertiary-container / on-tertiary-container and a check, with rounded 12 px
-  corners; hover, focus, press, and disabled states remain distinct.
+  Surfaces use surface-container-low, 8 px outer corners and elevation. Menu
+  entries use 36 px targets, 2 px gaps/insets, 12 px horizontal padding, 18 px
+  icons, and 14 px medium text. Selected entries use tertiary-container /
+  on-tertiary-container and a check, with 6 px corners. Hover, focus, press, and disabled states remain distinct.
   Dropdowns open below their field, constrain long lists to six visible rows
   with scrolling, and expose their current value and expanded state to
   accessibility. Up/Down and Home/End move the highlight; Enter/Space commits
@@ -722,15 +726,13 @@ overload rendering.
   after selection, Escape, Tab, or an outside click, independently of focus.
 - Expressive motion: short spring transitions for the Action History flyout, the
   icon popup, and badge changes; no animation while idle.
-- Density -2 gives lists 48/64 px one/two-line minimums, navigation 48 px and
-  outlined fields 48 px. Pill buttons stay 40 px; switches retain 52×32 px tracks
-  and 16/24 px handles. Segmented lists follow the metrics in §8.
+- Shared text buttons and outlined fields are 36 px high with 6 px corners.
+  Settings rows and navigation follow the metrics in §8.
 - Filter chips are 32 px high with 8 px corners, 1 px outline-variant borders
   and on-surface-variant labels. Selection uses secondary-container /
   on-secondary-container, no border, and an 18 px check.
-- Small connected button groups are 40 px high with 2 px gaps, full outer
-  corners and 8 px inner corners; selected segments become pills. Deprecated
-  segmented buttons are not used.
+- Small connected button groups are 36 px high with 2 px gaps, 6 px outer
+  and selected corners, and 4 px inner corners.
 - Keyboard focus uses a 3 px secondary ring at a 2 px outer offset, following
   the control shape; list rows use an inward -3 px offset. Shared buttons,
   switches, chips, connected segments, Settings navigation, editor action rows

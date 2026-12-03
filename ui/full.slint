@@ -201,6 +201,7 @@ export component MainWindow inherits Window {
     min-width: 640px;
     min-height: 436px;
     background: Theme.surface;
+    default-font-family: "Segoe UI";
     default-font-size: Theme.body-medium;
 
     in property <bool> window-active: true;
@@ -674,6 +675,7 @@ export component MainWindow inherits Window {
         y: root.caption-height;
         height: parent.height - root.caption-height;
         close => { root.page = ""; }
+        show-about => { root.about-visible = true; }
     }
 
     if SettingsBridge.connection-result-open: AgentConnectionResult {

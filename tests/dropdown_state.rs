@@ -78,7 +78,8 @@ fn expanded_state_tracks_every_popup_close_path() {
 
     click(&window, 100.0, 40.0);
     assert!(dropdown.get_expanded());
-    click(&window, 100.0, 145.0);
+    // The popup opens 4 px below the 36 px field; the second 36 px row spans 100..136.
+    click(&window, 100.0, 118.0);
     assert_eq!(dropdown.get_selected_index(), 1);
     assert!(!dropdown.get_expanded(), "pointer selection must collapse");
 

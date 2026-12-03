@@ -51,11 +51,17 @@ specification in the same change.
      clear and no open question blocks it.
   2. Only then is a **plan** written in `plan/unexecuted/<topic>.md`; the idea's
      status becomes `planned`, with a link to the plan. Before writing the plan,
-     ask the user every decision it needs and record the answers in the plan as
-     final, so execution needs no further questions.
+     ask the user to resolve all unclear requirements and decisions that affect
+     scope, behavior, or acceptance. Wait for their answers and record the final
+     decisions in the plan before marking the idea as planned.
   3. A plan is executed only when the user asks for it, then moved to
      `plan/executed/`. Decisions that change product behavior are carried into
-     [doc/specification.md](doc/specification.md) in the same change.
+     [doc/specification.md](doc/specification.md) in the same change. Do not ask
+     the user design or scope questions during execution. Resolve routine
+     implementation details within the approved plan. If an unforeseen issue
+     makes the approved outcome impossible, finish independent work and report
+     the exact blocker. Resolve any necessary scope decisions in planning before
+     resuming execution (user decision 2026-12-03).
 - One topic uses one idea note and one plan file; do not split a topic into
   several files per phase or part.
 - Idea notes and plans are written in **English** and follow the open-source rules
@@ -203,8 +209,9 @@ RunBay will be published as open source under the **MIT license**.
   decision 2026-10-24).
 - Full, Compact, and Icon app cards expose Stop directly while actions are active;
   status badges explain their meaning in tooltips.
-- Settings uses category navigation, a clear Back control, and an automatic-save
-  explanation. The Full navigation header has an icon button cycling System,
+- Settings uses a compact, divided sidebar, a clear Back control, flat sections,
+  and an automatic-save footer. Shared controls use the desktop dimensions in
+  specification §12. The Full navigation header has an icon button cycling System,
   Light, and Dark themes. See specification §8.
 - Settings toggles use contrasting RunBay theme colors. Compact also offers the
   application theme button and has a 360 px minimum width to fit its header
