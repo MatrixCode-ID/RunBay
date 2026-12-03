@@ -94,13 +94,12 @@ impl Controller {
         let Some(rows) = model.as_any().downcast_ref::<VecModel<crate::AppRow>>() else {
             return;
         };
-        let Some((index, row)) = rows.iter().enumerate().find(|(_, row)| row.id == app) else {
+        let Some((index, _)) = rows.iter().enumerate().find(|(_, row)| row.id == app) else {
             return;
         };
         let state = self.state.borrow();
         let updated = self.app_row(
             &definition,
-            row.group_header.to_string(),
             state
                 .history
                 .get(app)
@@ -303,7 +302,12 @@ impl Controller {
     pub(super) fn save_window_state(&self) {
         let ui = self.ui();
         let mut state = self.store.load_window_state();
-        state.mode = self.state.borrow().mode;
+        {
+            let current = self.state.borrow();
+            state.mode = current.mode;
+            state.home_group = current.home.selected.clone();
+            state.collapsed_groups.clone_from(&current.home.collapsed);
+        }
         if ui.window().is_visible() {
             let maximized = ui.window().is_maximized();
             state.full_maximized = maximized;

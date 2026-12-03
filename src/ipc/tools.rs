@@ -238,12 +238,14 @@ fn list_apps(host: &Host) -> Result<Value> {
             LoadedApp::Ok(app) => json!({
                 "id": app.id,
                 "name": app.name,
+                "description": app.description,
                 "group": app.group,
                 "order": app.order,
                 "last_status": last_status(host, &app.id),
                 "actions": app.actions.items.iter().map(|a| json!({
                     "id": a.id,
                     "name": a.name,
+                    "description": a.description,
                     "kind": a.kind,
                     "icon": a.icon,
                     "has_script": a.script.is_some(),
@@ -669,7 +671,19 @@ fn create_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     Ok(json!({ "app": app }))
 }
 
+fn description_update(args: &Value) -> Result<Option<Option<String>>> {
+    match args.get("description") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(text)) => Ok(Some(crate::data::optional_description(text))),
+        Some(_) => bail!("description must be a string or null"),
+    }
+}
+
 fn apply_app_fields(app: &mut AppDef, args: &Value) -> Result<()> {
+    if let Some(description) = description_update(args)? {
+        app.description = description;
+    }
     if let Some(group) = opt_str(args, "group") {
         app.group = group.trim().to_string();
     }
@@ -809,6 +823,9 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     }
 
     if entry_type != "action" {
+        if args.get("description").is_some() {
+            bail!("description is available for executable actions");
+        }
         let path = arg_str(args, "path")?;
         let row = match entry_type {
             "folder" => {
@@ -932,6 +949,7 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     {
         bail!("a single-use action stays hidden at the root until it is kept in the editor");
     }
+    let description = description_update(args)?;
     let mut changed = Vec::new();
     let key = EntryKey::Action(action_id.clone());
     let old_position = &app.action(&action_id).unwrap().position;
@@ -953,6 +971,10 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
         }
         action.position.path = path;
         action.position.index = Some(index);
+        if let Some(description) = description {
+            action.description = description;
+            changed.push("description");
+        }
         if let Some(icon) = args.get("icon") {
             action.icon = match icon {
                 Value::Null => None,

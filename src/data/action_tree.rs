@@ -62,6 +62,10 @@ pub enum Visibility {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Wire entries are transient and keep actions inline to avoid boxing each action during JSON conversion."
+)]
 enum WireEntry {
     Action(ActionDef),
     Folder(ActionPosition),

@@ -1,7 +1,7 @@
-# Add the Home group navigator and app and action descriptions
+# Add the Home group navigator and descriptions, and refine Settings
 
 - **Date:** 2026-12-03
-- **Status:** Unexecuted
+- **Status:** Executed and verified on 2026-12-03.
 - **Idea:** [App group navigator on Home](../../doc/ideas/app-group-navigator.md)
 
 ## Approved decisions
@@ -15,7 +15,9 @@ The user confirmed these decisions on 2026-12-03.
 | Navigation | The row contains fixed Previous and Next buttons and a stretching dropdown with its chevron next to Next. Wheel steps through groups while hovering over the closed navigator. While the popup is open, the wheel scrolls its list and does not change the selected group. |
 | Expansion | Group headers expand and collapse their branches. The global control affects groups in the currently filtered list. |
 | Descriptions | Apps and actions support optional multiline plain text in the editor. Show it on hover over the app name or action control, expose it through MCP, and let Find match app descriptions. |
-| Execution | This request authorizes the plan. Execute it when the user asks to proceed. |
+| Action defaults | Follow the supplied layout with three vertically stacked panels for Running, History retention, and Single-use runs kept per app. |
+| Startup & data | Align the Load with Windows and Use another data folder switches. |
+| Execution | The user authorized execution of this updated plan in a new Codex chat. |
 
 ## Implementation
 
@@ -51,8 +53,10 @@ The user confirmed these decisions on 2026-12-03.
 2. In `ui/full.slint`, place the navigator and `Search apps…` above the scrolling
    list. Use a 32 px navigator row, fixed square Previous/Next controls, a
    stretching dropdown, a left-aligned eliding label, and a right-aligned
-   chevron with 8 px right padding. Reuse the existing dropdown popup and
-   the Material 3 Expressive styling in specification §12. Apply indentation
+   chevron with 8 px right padding. Use one rounded frame around Previous, the
+   dropdown, and Next, with inset separators. Place an outlined global branch
+   toggle beside the Find field and a search icon inside the field. Reuse the
+   existing dropdown popup and Material 3 Expressive styling in specification §12. Apply indentation
    in the options list and show the number of apps each option covers.
 3. Use **All applications** as the first option. Include **Ungrouped** for apps
    whose group is empty, after the named groups, when such apps exist. These
@@ -107,11 +111,46 @@ The user confirmed these decisions on 2026-12-03.
    `list_apps` and `get_app` for apps and their actions. Update schemas and
    help, including clearing semantics. Use the existing save and undo paths.
 
+### Settings layout
+
+1. Update the two category bodies in `ui/pages.slint`. Use the existing
+   Settings shell, Back control, sidebar, scroll area, and automatic-save
+   footer. Apply the reference layout using existing RunBay typography,
+   spacing, and Light/Dark theme tokens. Treat the reference values and window
+   dimensions as examples. This layout does not require the original image.
+2. In **Action defaults**, put a tonal terminal icon beside the page heading
+   and its existing explanation that defaults apply to newly created actions.
+   Stack three full-width rounded, outlined panels with consistent insets.
+   - **Running** is a single row. Put its icon, title, and `When the app is
+     still running` hint on the leading side. Align the existing policy
+     dropdown to the trailing side.
+   - **History retention** starts with a tonal icon and a lightly tinted header.
+     Under it, place Build, Run, Build + Run, and Custom in that order with thin
+     inset dividers between rows. Put each action label and a short purpose hint
+     on the leading side. Use one consistent trailing control column for the
+     `Off / Last N / Forever` segmented control across all four rows. Put the
+     count field and `runs` on a second line below the segmented control,
+     aligned to its leading edge, when `Last N` is selected.
+   - **Single-use runs kept per app** is its own outlined panel below History
+     retention. Put the icon, label, and `Keep the newest 1–1000 runs` hint on
+     the leading side and the numeric field on the trailing side.
+3. In **Startup & data**, align the two switches on the same trailing edge
+   at regular widths and center each switch vertically within its label row.
+   Move `Choose folder` beneath the Data switch row within the Data section so
+   its width cannot shift the switch. In the existing narrow layout, stack
+   controls beneath their labels and align both switches to the same leading
+   edge. Keep the folder hint and chooser in the Data section.
+4. Retain the current bindings, auto-save, keyboard focus and scroll-to-focused
+   behavior, policy choices, validation, and the Data switch/chooser's enabled
+   and locked behavior. At narrow widths, place the Action defaults controls
+   below their labels and allow text to wrap. Reuse existing controls and keep
+   the style changes scoped to these two categories.
+
 ### Documentation and verification
 
 - During implementation, update `doc/specification.md` for group data, Full
-  navigation, editor, and MCP behavior. Record both user-facing additions in
-  the active release note candidate.
+  navigation, editor, MCP behavior, and the two affected Settings categories.
+  Record the user-facing changes in the active release note candidate.
 - Cover old JSON, descriptions with line breaks, unset versus omitted MCP
   inputs, action-folder/separator compatibility, group parent validation, tree
   order, scoped Find, and saved selection and expansion with focused regression
@@ -121,6 +160,11 @@ The user confirmed these decisions on 2026-12-03.
   with the pointer over the navigator and list, a scrollable open dropdown,
   wraparound, nested collapse during runs, Find shortcuts, hover descriptions,
   and restart persistence. Use background/offscreen GUI checks for RunBay.
+- Check Settings offscreen at regular and narrow widths in Light and Dark.
+  Verify the three Action defaults panels, all four retention rows, count field
+  visibility for each mode, consistent toggle alignment, and keyboard order.
+  Exercise existing automatic saving, focus reveal, and the existing Data
+  chooser's enabled and locked behavior.
 - Run the build, test suite, and Clippy through the existing RunBay app actions
   with visible, verbose output. Report the action names or run IDs. Move this
   plan to `plan/executed/` when implementation and verification are complete.

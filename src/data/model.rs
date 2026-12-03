@@ -127,6 +127,19 @@ fn is_action_icon_file(action_id: &str, file: &str) -> bool {
         .any(|ext| file == action_icon_file(action_id, ext))
 }
 
+/// Keeps multiline descriptions verbatim and treats blank text as unset.
+pub fn optional_description(text: &str) -> Option<String> {
+    (!text.trim().is_empty()).then(|| text.to_owned())
+}
+
+fn deserialize_description<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?
+        .as_deref()
+        .and_then(optional_description))
+}
+
 /// One action of an app, stored inside `app.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +160,13 @@ pub struct ActionDef {
     pub id: String,
     /// Display name.
     pub name: String,
+    /// Optional plain text displayed in the tooltip.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_description"
+    )]
+    pub description: Option<String>,
     /// Role of the action.
     pub kind: ActionKind,
     /// Material Symbol name, or `None` to use the action kind's default icon.
@@ -181,6 +201,13 @@ pub struct AppDef {
     pub id: String,
     /// Display name, unique among apps.
     pub name: String,
+    /// Optional plain text displayed in the tooltip.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_description"
+    )]
+    pub description: Option<String>,
     /// Group id, or empty for the default group.
     #[serde(default)]
     pub group: String,
@@ -220,6 +247,7 @@ impl ActionDef {
             single_use: false,
             id: id.into(),
             name: name.into(),
+            description: None,
             kind,
             icon: None,
             icon_file: None,
@@ -249,6 +277,7 @@ impl AppDef {
         Self {
             id: id.to_string(),
             name: name.to_string(),
+            description: None,
             group: String::new(),
             order: 0,
             icon: None,
@@ -527,6 +556,9 @@ pub struct Group {
     pub id: String,
     /// Display name.
     pub name: String,
+    /// Parent group ID. An absent parent makes this a top-level group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 /// Groups and their order, stored in `meta/groups.json`.
@@ -551,10 +583,29 @@ pub struct WindowRect {
     pub height: u32,
 }
 
+/// The Full Home group filter.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HomeGroup {
+    /// All applications.
+    #[default]
+    All,
+    /// A group and its descendants, selected by stable ID.
+    Named(String),
+    /// Apps without a group.
+    Ungrouped,
+}
+
 /// Last mode and window rectangles, stored in `meta/window-state.json`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowState {
+    /// Selected Full Home group.
+    #[serde(skip_serializing_if = "home_group_is_all")]
+    pub home_group: HomeGroup,
+    /// Collapsed Full Home group IDs. The empty ID represents Ungrouped.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub collapsed_groups: std::collections::BTreeSet<String>,
     /// Expanded action folder paths, shared by the editor and More.
     pub expanded_folders: BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Mode shown last.
@@ -569,9 +620,73 @@ pub struct WindowState {
     pub icon: Option<WindowRect>,
 }
 
+fn home_group_is_all(group: &HomeGroup) -> bool {
+    *group == HomeGroup::All
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_settings_and_window_state_keep_their_saved_values() {
+        let legacy = serde_json::json!({
+            "defaultWhenRunning": "parallel",
+            "defaultRetention": {
+                "build": {"mode":"off"},
+                "run": {"mode":"last","count":16},
+                "buildRun": {"mode":"forever"},
+                "custom": {"mode":"last","count":45}
+            },
+            "singleUseHistory": 28,
+            "autostart": true
+        });
+        let settings: Settings = serde_json::from_value(legacy.clone()).unwrap();
+        let back = serde_json::to_value(&settings).unwrap();
+        for (field, value) in legacy.as_object().unwrap() {
+            assert_eq!(&back[field], value, "{field}");
+        }
+
+        let legacy = serde_json::json!({
+            "mode": "compact",
+            "expandedFolders": {"demo":["/Checks"]},
+            "full": {"x":1,"y":2,"width":900,"height":600}
+        });
+        let window: WindowState = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(window.home_group, HomeGroup::All);
+        assert!(window.collapsed_groups.is_empty());
+        let back = serde_json::to_value(window).unwrap();
+        for (field, value) in legacy.as_object().unwrap() {
+            assert_eq!(&back[field], value, "{field}");
+        }
+    }
+
+    #[test]
+    fn descriptions_round_trip_without_changing_action_structure() {
+        let mut app = AppDef::new("demo", "Demo", &Settings::default());
+        let description = "Two lines.\n  Keep indentation.";
+        app.description = optional_description(description);
+        app.actions.items[0].description = app.description.clone();
+        let mut stored = serde_json::to_value(app).unwrap();
+        let actions = stored["actions"].as_array_mut().unwrap();
+        actions.push(serde_json::json!({"type":"folder","path":"/Checks","index":40}));
+        actions.push(serde_json::json!({"type":"separator","path":"/","index":50}));
+        actions[1]["description"] = "  \n ".into();
+        let loaded: AppDef = serde_json::from_value(stored).unwrap();
+        assert_eq!(loaded.description.as_deref(), Some(description));
+        assert_eq!(
+            loaded.actions.items[0].description.as_deref(),
+            Some(description)
+        );
+        assert_eq!(loaded.actions.items[1].description, None);
+        assert_eq!(loaded.actions.folders.len(), 1);
+        assert_eq!(loaded.actions.separators.len(), 1);
+        assert!(
+            serde_json::to_value(loaded).unwrap()["actions"][1]
+                .get("description")
+                .is_none()
+        );
+    }
 
     #[test]
     fn app_json_matches_specification_example() {

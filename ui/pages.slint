@@ -2,7 +2,7 @@
 
 import { TextEdit, ScrollView, ListView, AboutSlint } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { FilterChip, ConnectedButtonGroup, SettingsSection, SettingsRow, KeyboardRow, TextField, SymbolButton, StatusBadge, AgentChip, Avatar, DialogFrame, PillButton, ToggleSwitch, Dropdown, MenuSurface, MenuEntry, ActionTree, PanelSplitter } from "components.slint";
+import { FilterChip, ConnectedButtonGroup, SettingsSection, SettingsRow, KeyboardRow, TextField, SymbolButton, StatusBadge, AgentChip, Avatar, DialogFrame, PillButton, ToggleSwitch, Dropdown, MenuSurface, MenuEntry, ActionTree, PanelSplitter, TonalIcon } from "components.slint";
 import { ActionTreeRow } from "types.slint";
 
 export struct EnvRow {
@@ -56,7 +56,6 @@ export global EditorBridge {
     in-out property <image> icon;
     in-out property <bool> has-icon;
     in-out property <string> initial;
-    in-out property <[string]> groups;
     in-out property <[EnvRow]> app-env;
     in-out property <[EditorAction]> actions;
     in-out property <int> selected-action;
@@ -64,6 +63,14 @@ export global EditorBridge {
     in-out property <string> error;
     in-out property <string> name;
     in-out property <string> group;
+    in-out property <[string]> parent-labels;
+    in-out property <[int]> parent-indents;
+    in-out property <[string]> parent-ids;
+    in-out property <int> parent-index;
+    in-out property <bool> parent-changed;
+    callback group-edited(string);
+    in-out property <string> app-description;
+    in-out property <string> action-description;
     in-out property <string> working-directory;
     in-out property <int> shell-index;
     in-out property <string> action-name;
@@ -223,6 +230,12 @@ component EditorField inherits Rectangle {
     }
 }
 
+component DescriptionField inherits TextEdit {
+    accessible-label: "Description (optional)";
+    height: 78px;
+    wrap: word-wrap;
+}
+
 component ScriptEditor inherits Rectangle {
     in-out property <string> text <=> input.text;
     height: 260px;
@@ -315,7 +328,6 @@ export component EditorPage inherits Rectangle {
     in-out property <image> icon <=> EditorBridge.icon;
     in-out property <bool> has-icon <=> EditorBridge.has-icon;
     in-out property <string> initial <=> EditorBridge.initial;
-    in-out property <[string]> groups <=> EditorBridge.groups;
     in-out property <[EnvRow]> app-env <=> EditorBridge.app-env;
     in-out property <[EditorAction]> actions <=> EditorBridge.actions;
     in-out property <int> selected-action <=> EditorBridge.selected-action;
@@ -471,10 +483,30 @@ export component EditorPage inherits Rectangle {
                             text <=> name;
                             placeholder-text: "My App";
                         }
+                        FieldLabel { text: "Description (optional)"; }
+                        DescriptionField { text <=> EditorBridge.app-description; }
                         FieldLabel { text: "Group"; }
                         TextField {
                             text <=> group;
-                            placeholder-text: groups.length > 0 ? "e.g. " + groups[0] : "Default";
+                            label: "Group";
+                            edited(text) => { EditorBridge.group-edited(text); }
+                        }
+                        if group != "": VerticalLayout {
+                            spacing: 6px;
+                            FieldLabel { text: "Parent group"; }
+                            Dropdown {
+                                accessible-label: "Parent group";
+                                model: EditorBridge.parent-labels;
+                                option-indents: EditorBridge.parent-indents;
+                                current-index <=> EditorBridge.parent-index;
+                                selected => { EditorBridge.parent-changed = true; }
+                            }
+                            Text {
+                                text: "Changing the parent moves the whole group.";
+                                color: Theme.on-surface-variant;
+                                font-size: Theme.body-small;
+                                wrap: word-wrap;
+                            }
                         }
                         FieldLabel { text: "Icon (png, ico, svg)"; }
                         HorizontalLayout {
@@ -639,6 +671,10 @@ export component EditorPage inherits Rectangle {
                         EditorField {
                             label: "Action name";
                             TextField { label: "Action name"; text <=> action-name; }
+                        }
+                        EditorField {
+                            label: "Description (optional)";
+                            DescriptionField { text <=> EditorBridge.action-description; }
                         }
                         EditorField {
                             label: "Action icon";
@@ -830,6 +866,55 @@ export component EditorPage inherits Rectangle {
 
 }
 
+component ActionDefaultsPanel inherits Rectangle {
+    border-radius: Theme.corner-large;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    background: Theme.surface-container-low;
+    // Let the Settings scroll view reveal controls outside its viewport on Tab.
+    min-height: panel-layout.min-height;
+    preferred-height: panel-layout.preferred-height;
+    vertical-stretch: 0;
+    panel-layout := VerticalLayout {
+        @children
+    }
+}
+
+component RetentionDefaultRow inherits SettingsRow {
+    in-out property <int> mode;
+    in-out property <string> count;
+    callback focused(length, length);
+    callback changed();
+    VerticalLayout {
+        width: 208px;
+        spacing: 8px;
+        ConnectedButtonGroup {
+            focused(y, height) => { root.focused(y, height); }
+            labels: ["Off", "Last N", "Forever"];
+            selected-index <=> root.mode;
+            selected => { root.changed(); }
+        }
+        if root.mode == 1: HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            TextField {
+                focused(y, height) => { root.focused(y, height); }
+                width: 80px;
+                label: root.label + " history count";
+                text <=> root.count;
+                input-type: number;
+                edited => { root.changed(); }
+            }
+            Text {
+                text: "runs";
+                color: Theme.on-surface-variant;
+                font-size: Theme.body-small;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     in-out property <int> theme-index <=> SettingsBridge.theme-index;
     in-out property <int> console-theme-index <=> SettingsBridge.console-theme-index;
@@ -1012,19 +1097,23 @@ export component SettingsPage inherits Rectangle {
                             width: min(720px, settings-scroll.visible-width - 48px);
                             spacing: 20px;
                             alignment: start;
-                            VerticalLayout {
-                                spacing: 4px;
-                                Text {
-                                    text: root.categories[root.category];
-                                    font-size: 24px;
-                                    font-weight: 600;
-                                    color: Theme.on-surface;
-                                }
-                                Text {
-                                    text: root.descriptions[root.category];
-                                    color: Theme.on-surface-variant;
-                                    font-size: Theme.body-medium;
-                                    wrap: word-wrap;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                if root.category == 2: TonalIcon { icon: Icons.terminal; }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    Text {
+                                        text: root.categories[root.category];
+                                        font-size: 24px;
+                                        font-weight: 600;
+                                        color: Theme.on-surface;
+                                    }
+                                    Text {
+                                        text: root.descriptions[root.category];
+                                        color: Theme.on-surface-variant;
+                                        font-size: Theme.body-medium;
+                                        wrap: word-wrap;
+                                    }
                                 }
                             }
                             if root.category == 0: VerticalLayout {
@@ -1180,181 +1269,125 @@ export component SettingsPage inherits Rectangle {
                                                 root.data-custom-toggled();
                                             }
                                         }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: self.width < 400px ? LayoutAlignment.start : LayoutAlignment.end;
                                         PillButton {
                                             focused(y, height) => { root.reveal-control(y, height); }
                                             text: "Choose folder";
                                             style: "tonal";
                                             enabled: data-custom && !data-locked;
-                                            clicked => {
-                                                root.choose-data-folder();
-                                            }
+                                            clicked => { root.choose-data-folder(); }
                                         }
                                     }
                                 }
                             }
                             if root.category == 2: VerticalLayout {
-                                spacing: 20px;
+                                spacing: 12px;
                                 alignment: start;
-                                SettingsSection {
-                                    title: "Running";
-                                    SettingsRow {
-                                        label: "When the app is still running";
-                                        Dropdown {
-                                            focused(y, height) => { root.reveal-control(y, height); }
-                                            accessible-label: "Default when the app is still running";
-                                            width: 200px;
-                                            model: ["Ask", "Reject", "Stop and restart", "Run in parallel"];
-                                            current-index <=> when-running-index;
-                                            selected => {
-                                                root.changed();
+                                ActionDefaultsPanel {
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        SettingsRow {
+                                            label: "Running";
+                                            hint: "When the app is still running";
+                                            show-icon: true;
+                                            icon: Icons.play;
+                                            divider: false;
+                                            Dropdown {
+                                                focused(y, height) => { root.reveal-control(y, height); }
+                                                accessible-label: "Default when the app is still running";
+                                                width: 208px;
+                                                model: ["Ask", "Reject", "Stop and restart", "Run in parallel"];
+                                                current-index <=> when-running-index;
+                                                selected => { root.changed(); }
                                             }
                                         }
                                     }
                                 }
-                                SettingsSection {
-                                    title: "History retention";
-                                    SettingsRow {
-                                        label: "Build";
-                                        VerticalLayout {
-                                            spacing: 8px;
-                                            ConnectedButtonGroup {
-                                                focused(y, height) => { root.reveal-control(y, height); }
-                                                labels: ["Off", "Last N", "Forever"];
-                                                selected-index <=> retention-build;
-                                                selected => {
-                                                    root.changed();
-                                                }
+                                ActionDefaultsPanel {
+                                    Rectangle {
+                                        background: Theme.surface-container;
+                                        border-top-left-radius: Theme.corner-large;
+                                        border-top-right-radius: Theme.corner-large;
+                                        height: 58px;
+                                        HorizontalLayout {
+                                            padding-left: 14px;
+                                            padding-right: 14px;
+                                            spacing: 10px;
+                                            TonalIcon {
+                                                icon: Icons.history;
+                                                y: (parent.height - self.height) / 2;
                                             }
-                                            if retention-build == 1: HorizontalLayout {
-                                                alignment: start;
-                                                spacing: 8px;
-                                                TextField {
-                                                    focused(y, height) => { root.reveal-control(y, height); }
-                                                    width: 80px;
-                                                    text <=> count-build;
-                                                    input-type: number;
-                                                    edited => {
-                                                        root.changed();
-                                                    }
-                                                }
-                                                Text {
-                                                    text: "runs";
-                                                    color: Theme.on-surface-variant;
-                                                    font-size: Theme.body-small;
-                                                    vertical-alignment: center;
-                                                }
+                                            Text {
+                                                text: "History retention";
+                                                color: Theme.on-surface;
+                                                font-size: Theme.title-small;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
                                             }
                                         }
                                     }
-                                    SettingsRow {
-                                        label: "Run";
-                                        VerticalLayout {
-                                            spacing: 8px;
-                                            ConnectedButtonGroup {
+                                    VerticalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        padding-bottom: 6px;
+                                            RetentionDefaultRow {
+                                                label: "Build";
+                                                hint: "Keep output from build actions.";
+                                                divider: false;
+                                                mode <=> retention-build;
+                                                count <=> count-build;
                                                 focused(y, height) => { root.reveal-control(y, height); }
-                                                labels: ["Off", "Last N", "Forever"];
-                                                selected-index <=> retention-run;
-                                                selected => {
-                                                    root.changed();
-                                                }
+                                                changed => { root.changed(); }
                                             }
-                                            if retention-run == 1: HorizontalLayout {
-                                                alignment: start;
-                                                spacing: 8px;
-                                                TextField {
-                                                    focused(y, height) => { root.reveal-control(y, height); }
-                                                    width: 80px;
-                                                    text <=> count-run;
-                                                    input-type: number;
-                                                    edited => {
-                                                        root.changed();
-                                                    }
-                                                }
-                                                Text {
-                                                    text: "runs";
-                                                    color: Theme.on-surface-variant;
-                                                    font-size: Theme.body-small;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    SettingsRow {
-                                        label: "Build + Run";
-                                        VerticalLayout {
-                                            spacing: 8px;
-                                            ConnectedButtonGroup {
+                                            RetentionDefaultRow {
+                                                label: "Run";
+                                                hint: "Keep output from app launches.";
+                                                divider: true;
+                                                mode <=> retention-run;
+                                                count <=> count-run;
                                                 focused(y, height) => { root.reveal-control(y, height); }
-                                                labels: ["Off", "Last N", "Forever"];
-                                                selected-index <=> retention-build-run;
-                                                selected => {
-                                                    root.changed();
-                                                }
+                                                changed => { root.changed(); }
                                             }
-                                            if retention-build-run == 1: HorizontalLayout {
-                                                alignment: start;
-                                                spacing: 8px;
-                                                TextField {
-                                                    focused(y, height) => { root.reveal-control(y, height); }
-                                                    width: 80px;
-                                                    text <=> count-build-run;
-                                                    input-type: number;
-                                                    edited => {
-                                                        root.changed();
-                                                    }
-                                                }
-                                                Text {
-                                                    text: "runs";
-                                                    color: Theme.on-surface-variant;
-                                                    font-size: Theme.body-small;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    SettingsRow {
-                                        label: "Custom";
-                                        VerticalLayout {
-                                            spacing: 8px;
-                                            ConnectedButtonGroup {
+                                            RetentionDefaultRow {
+                                                label: "Build + Run";
+                                                hint: "Keep output from combined actions.";
+                                                divider: true;
+                                                mode <=> retention-build-run;
+                                                count <=> count-build-run;
                                                 focused(y, height) => { root.reveal-control(y, height); }
-                                                labels: ["Off", "Last N", "Forever"];
-                                                selected-index <=> retention-custom;
-                                                selected => {
-                                                    root.changed();
-                                                }
+                                                changed => { root.changed(); }
                                             }
-                                            if retention-custom == 1: HorizontalLayout {
-                                                alignment: start;
-                                                spacing: 8px;
-                                                TextField {
-                                                    focused(y, height) => { root.reveal-control(y, height); }
-                                                    width: 80px;
-                                                    text <=> count-custom;
-                                                    input-type: number;
-                                                    edited => {
-                                                        root.changed();
-                                                    }
-                                                }
-                                                Text {
-                                                    text: "runs";
-                                                    color: Theme.on-surface-variant;
-                                                    font-size: Theme.body-small;
-                                                    vertical-alignment: center;
-                                                }
+                                            RetentionDefaultRow {
+                                                label: "Custom";
+                                                hint: "Keep output from custom scripts.";
+                                                divider: true;
+                                                mode <=> retention-custom;
+                                                count <=> count-custom;
+                                                focused(y, height) => { root.reveal-control(y, height); }
+                                                changed => { root.changed(); }
                                             }
-                                        }
                                     }
-                                    SettingsRow {
-                                        label: "Single-use runs kept per app";
-                                        hint: "Keep the newest 1–1000 runs";
-                                        TextField {
-                                            focused(y, height) => { root.reveal-control(y, height); }
-                                            width: 80px;
+                                }
+                                ActionDefaultsPanel {
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        SettingsRow {
                                             label: "Single-use runs kept per app";
-                                            text <=> SettingsBridge.single-use-history;
-                                            input-type: number;
-                                            edited => { root.changed(); }
+                                            hint: "Keep the newest 1–1000 runs";
+                                            show-icon: true;
+                                            icon: Icons.auto-delete;
+                                            divider: false;
+                                            TextField {
+                                                focused(y, height) => { root.reveal-control(y, height); }
+                                                width: 80px;
+                                                label: "Single-use runs kept per app";
+                                                text <=> SettingsBridge.single-use-history;
+                                                input-type: number;
+                                                edited => { root.changed(); }
+                                            }
                                         }
                                     }
                                 }

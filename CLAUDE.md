@@ -83,6 +83,7 @@ RunBay will be published as open source under the **MIT license**.
   company or product names, server addresses, database names, credentials,
   tokens, or paths tied to a specific machine. Examples and sample `data/`
   content use placeholders (e.g. `C:\src\my-app`).
+  UI placeholder examples use generic text independent of saved user data.
 - New dependencies must have an MIT-compatible license (MIT, Apache-2.0, BSD,
   ISC, Zlib, and similar). Slint is used under its royalty-free license, which
   requires the "Made with Slint" attribution in the About dialog; do not remove it.

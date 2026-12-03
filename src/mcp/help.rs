@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 const TOPICS: &[(&str, &str, &[&str])] = &[
     (
         "apps",
-        "Register apps with a working directory, then configure their PowerShell actions. Standard Build, Run, and Build + Run roles may be removed or restored. Build + Run requires both dependency scripts.",
+        "Register apps with a working directory, then configure their PowerShell actions. Standard Build, Run, and Build + Run roles may be removed or restored. Build + Run requires both dependency scripts. create_app and update_app accept a multiline description. Omission preserves it on updates; blank text or null clears it. list_apps and get_app show configured descriptions.",
         &[
             "list_apps",
             "get_app",
@@ -18,7 +18,7 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "actions",
-        "Actions belong to an app and run PowerShell scripts. working_directory and env override the app. An empty script removes it. Standard roles are unique. Active actions and dependencies of active Build + Run must stop before deletion.",
+        "Actions belong to an app and run PowerShell scripts. working_directory and env override the app. An empty script removes it. Standard roles are unique. Active actions and dependencies of active Build + Run must stop before deletion. set_action accepts a multiline description for an executable action. Omission preserves it; blank text or null clears it. list_apps and get_app show configured descriptions.",
         &["get_app", "set_action", "set_action_icon", "delete_action"],
     ),
     (

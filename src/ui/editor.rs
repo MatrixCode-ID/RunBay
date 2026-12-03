@@ -11,6 +11,7 @@ use super::{Controller, convert};
 use crate::data::{
     ACTION_ICONS, ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey, Group,
     Groups, Retention, Shell, Visibility, WhenRunning, action_tree, icon_extension, ids,
+    optional_description,
 };
 use crate::platform;
 use crate::{ActionButton, ActionTreeRow, EditorAction, EditorBridge, EnvRow};
@@ -225,8 +226,18 @@ pub fn resolve_group(groups: &mut Groups, text: &str) -> (String, bool) {
     groups.groups.push(Group {
         id: id.clone(),
         name: text.to_string(),
+        parent_id: None,
     });
     (id, true)
+}
+
+fn current_group_matches(groups: &Groups, group_id: &str, text: &str) -> bool {
+    groups
+        .groups
+        .iter()
+        .find(|group| group.id == group_id)
+        .map_or(group_id, |group| group.name.as_str())
+        == text.trim()
 }
 
 fn env_rows(env: &std::collections::BTreeMap<String, String>) -> Vec<EnvRow> {
@@ -315,6 +326,7 @@ impl Controller {
         )));
         g.set_error(SharedString::new());
         g.set_name(draft.app.name.clone().into());
+        g.set_app_description(draft.app.description.as_deref().unwrap_or_default().into());
         let groups = self.store.load_groups();
         let group_name = groups
             .groups
@@ -322,13 +334,7 @@ impl Controller {
             .find(|x| x.id == draft.app.group)
             .map_or(draft.app.group.clone(), |x| x.name.clone());
         g.set_group(group_name.into());
-        g.set_groups(ModelRc::new(VecModel::from(
-            groups
-                .groups
-                .iter()
-                .map(|x| SharedString::from(x.name.as_str()))
-                .collect::<Vec<_>>(),
-        )));
+        self.refresh_group_parents(&groups, &draft.app.group, &g.get_group());
         g.set_working_directory(draft.app.working_directory.clone().into());
         g.set_shell_index(match draft.app.shell {
             Shell::Auto => 0,
@@ -341,6 +347,45 @@ impl Controller {
         self.refresh_editor_icon();
         self.load_selected_action();
         ui.set_page("editor".into());
+    }
+
+    fn refresh_group_parents(&self, groups: &Groups, original: &str, text: &str) {
+        let ui = self.ui();
+        let g = ui.global::<EditorBridge>();
+        let mut preview = groups.clone();
+        let id = if current_group_matches(groups, original, text) {
+            original.to_owned()
+        } else {
+            resolve_group(&mut preview, text).0
+        };
+        let mut unavailable = std::collections::HashSet::from([id.as_str()]);
+        let mut labels = vec![SharedString::from("Top level")];
+        let mut indents = vec![0];
+        let mut ids = vec![SharedString::default()];
+        let mut selected = 0;
+        let tree = preview.preorder();
+        let parent = tree
+            .iter()
+            .find(|node| node.group.id == id)
+            .and_then(|node| node.parent);
+        for node in tree {
+            let group = node.group.id.as_str();
+            if group == id || node.parent.is_some_and(|p| unavailable.contains(p)) {
+                unavailable.insert(group);
+                continue;
+            }
+            if parent == Some(group) {
+                selected = ids.len() as i32;
+            }
+            labels.push(node.group.name.as_str().into());
+            indents.push(node.depth as i32);
+            ids.push(group.into());
+        }
+        g.set_parent_labels(ModelRc::new(VecModel::from(labels)));
+        g.set_parent_indents(ModelRc::new(VecModel::from(indents)));
+        g.set_parent_ids(ModelRc::new(VecModel::from(ids)));
+        g.set_parent_index(selected);
+        g.set_parent_changed(false);
     }
 
     fn refresh_editor_icon(&self) {
@@ -412,6 +457,7 @@ impl Controller {
                 ActionButton {
                     id: id.into(),
                     name: action.name.clone().into(),
+                    description: action.description.as_deref().unwrap_or_default().into(),
                     icon_name: action.icon_name().into(),
                     has_image: image.is_some(),
                     image: image.unwrap_or_default(),
@@ -506,12 +552,14 @@ impl Controller {
             g.set_action_has_script_file(false);
             g.set_action_has_image(false);
             g.set_action_name(SharedString::new());
+            g.set_action_description(SharedString::new());
             g.set_script(SharedString::new());
             d.action_env.set_vec(Vec::new());
             return;
         };
         g.set_selected_action(d.selected as i32);
         g.set_action_name(action.name.clone().into());
+        g.set_action_description(action.description.as_deref().unwrap_or_default().into());
         g.set_action_icon_index(
             action
                 .icon
@@ -570,6 +618,7 @@ impl Controller {
             .checked_sub(1)
             .and_then(|i| ACTION_ICONS.get(i as usize))
             .map(|(name, _)| name.to_string());
+        action.description = optional_description(&g.get_action_description());
         let name = g.get_action_name().trim().to_string();
         if !name.is_empty() {
             action.name = name;
@@ -610,6 +659,14 @@ impl Controller {
                 }
             }
         };
+        let weak = Rc::downgrade(self);
+        g.on_group_edited(move |text| {
+            if let Some(c) = weak.upgrade()
+                && let Some(draft) = c.editor.borrow().as_ref()
+            {
+                c.refresh_group_parents(&c.store.load_groups(), &draft.app.group, &text);
+            }
+        });
         g.on_script_line_count(|script| {
             (script.bytes().filter(|&byte| byte == b'\n').count() + 1) as i32
         });
@@ -1083,7 +1140,32 @@ impl Controller {
         }
         let env = env_of(&d.app_env)?;
         let mut groups = self.store.load_groups();
-        let (group, new_group) = resolve_group(&mut groups, &g.get_group());
+        let group_text = g.get_group();
+        let (group, new_group) = if current_group_matches(&groups, &d.app.group, &group_text) {
+            (d.app.group.clone(), false)
+        } else {
+            resolve_group(&mut groups, &group_text)
+        };
+        let edit_parent = g.get_parent_changed() && !group.is_empty();
+        if edit_parent {
+            let parent = g
+                .get_parent_ids()
+                .row_data(g.get_parent_index() as usize)
+                .context("Choose a valid parent group.")?;
+            let parent_id = (!parent.is_empty()).then(|| parent.to_string());
+            if let Some(entry) = groups.groups.iter_mut().find(|entry| entry.id == group) {
+                entry.parent_id = parent_id;
+            } else {
+                groups.groups.push(Group {
+                    id: group.clone(),
+                    name: group.clone(),
+                    parent_id,
+                });
+            }
+        }
+        if new_group || edit_parent {
+            groups.validate_parents().map_err(anyhow::Error::msg)?;
+        }
 
         let mut app = if d.is_new {
             let settings = self.settings.read().unwrap().clone();
@@ -1098,6 +1180,7 @@ impl Controller {
         // Keep the draft actions but the real id and the scripts known on disk.
         let previous = app.clone();
         app.name = name;
+        app.description = optional_description(&g.get_app_description());
         app.group = group;
         app.working_directory = g.get_working_directory().trim().to_string();
         app.shell = match g.get_shell_index() {
@@ -1185,7 +1268,7 @@ impl Controller {
             }
             None => {}
         }
-        if new_group {
+        if new_group || edit_parent {
             self.store.save_groups(&groups)?;
         }
         self.store.save_app(&app)?;
@@ -1575,6 +1658,152 @@ mod tests {
                 "Mini icon drag must persist and synchronize app order"
             );
         }
+
+        controller.bind_home();
+        let groups: Groups = serde_json::from_value(serde_json::json!({"groups":[
+            {"id":"work","name":"Work"},
+            {"id":"child","name":"Child","parentId":"work"},
+            {"id":"nested","name":"Nested","parentId":"child"},
+            {"id":"outside","name":"Outside"}
+        ]}))
+        .unwrap();
+        controller.store.save_groups(&groups).unwrap();
+        for (index, (id, name)) in [
+            ("alpha", "Find alpha"),
+            ("beta", "Hidden beta"),
+            ("gamma", "Find gamma"),
+            ("delta", "Hidden delta"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut app = AppDef::new(id, name, &settings);
+            app.group = "nested".into();
+            app.order = (index as i32 + 1) * 10;
+            controller.store.save_app(&app).unwrap();
+        }
+        controller.reload_apps();
+        ui.invoke_home_group_selected(1);
+        ui.invoke_home_find("Find".into());
+        let visible_apps = || {
+            ui.get_home_rows()
+                .iter()
+                .filter(|row| !row.header)
+                .map(|row| ui.get_apps().row_data(row.app_index as usize).unwrap().id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visible_apps(), ["alpha", "gamma"]);
+        let mini = || {
+            controller
+                .modes
+                .compact
+                .global::<crate::MiniBridge>()
+                .get_apps()
+                .row_count()
+        };
+        assert_eq!(mini(), 4);
+        // The Full drop target is Gamma even though its visible index is 1.
+        ui.global::<crate::AppDrag>()
+            .invoke_reordered("alpha".into(), "gamma".into(), true);
+        assert_eq!(visible_apps(), ["gamma", "alpha"]);
+        assert_eq!(order(), ["beta", "gamma", "alpha", "delta"]);
+        for mode in [
+            crate::data::Mode::Compact,
+            crate::data::Mode::Icon,
+            crate::data::Mode::Full,
+        ] {
+            controller.switch_mode(mode);
+            assert_eq!(visible_apps(), ["gamma", "alpha"]);
+            assert_eq!(mini(), 4);
+            assert_eq!(
+                controller
+                    .modes
+                    .popup
+                    .global::<crate::MiniBridge>()
+                    .get_apps()
+                    .row_count(),
+                4
+            );
+        }
+        ui.invoke_home_find("".into());
+
+        let mut app = controller.app("gamma").unwrap();
+        controller
+            .store
+            .write_script(&mut app, "run", "Start-Sleep -Seconds 20")
+            .unwrap();
+        controller.store.save_app(&app).unwrap();
+        controller.reload_apps();
+        let crate::runner::StartOutcome::Started(run) = controller
+            .manager
+            .start(crate::runner::RunRequest::ui("gamma", "run"))
+            .unwrap()
+        else {
+            panic!("the fixture run must start");
+        };
+        let id = run.info().run_id;
+        controller.display(Some(id.clone()));
+        controller.refresh_nav();
+        ui.invoke_home_toggle_group("child".into());
+        assert!(visible_apps().is_empty());
+        assert_eq!(ui.get_output_run_id(), id.as_str());
+        assert_eq!(controller.state.borrow().aggregate, "running");
+        run.stop();
+        run.wait(std::time::Duration::from_secs(5));
+        let saved = controller.store.load_window_state();
+        assert_eq!(
+            saved.home_group,
+            crate::data::HomeGroup::Named("work".into())
+        );
+        assert!(saved.collapsed_groups.contains("child"));
+        controller.state.borrow_mut().home =
+            super::super::home::HomeView::new(saved.home_group, saved.collapsed_groups);
+        controller.reload_apps();
+        assert_eq!(ui.get_home_group_index(), 1);
+        assert!(visible_apps().is_empty());
+        ui.invoke_home_find("gamma".into());
+        assert_eq!(visible_apps(), ["gamma"]);
+
+        controller.open_editor(Some("gamma".into()));
+        bridge.set_group("Child".into());
+        bridge.invoke_group_edited("Child".into());
+        let ids = bridge.get_parent_ids().iter().collect::<Vec<_>>();
+        assert_eq!(ids, ["", "work", "outside"]);
+        bridge.set_parent_index(2);
+        bridge.set_parent_changed(true);
+        bridge.set_app_description("First line.\nSecond line.".into());
+        bridge.set_action_description("Build documentation.".into());
+        bridge.invoke_save();
+        assert_eq!(bridge.get_error(), "");
+        let saved_app = controller.app("gamma").unwrap();
+        assert_eq!(saved_app.group, "child");
+        assert_eq!(
+            saved_app.description.as_deref(),
+            Some("First line.\nSecond line.")
+        );
+        assert_eq!(
+            saved_app.action("build").unwrap().description.as_deref(),
+            Some("Build documentation.")
+        );
+        let groups = controller.store.load_groups();
+        assert_eq!(groups.groups[1].parent_id.as_deref(), Some("outside"));
+        assert_eq!(groups.groups[2].parent_id.as_deref(), Some("child"));
+        assert_eq!(controller.app("alpha").unwrap().group, "nested");
+
+        controller.bind_settings();
+        controller.open_settings();
+        let settings = ui.global::<crate::SettingsBridge>();
+        settings.set_when_running_index(3);
+        settings.set_retention_build(2);
+        settings.set_single_use_history("73".into());
+        settings.invoke_changed();
+        let saved = controller.store.load_settings();
+        assert_eq!(saved.default_when_running, WhenRunning::Parallel);
+        assert_eq!(saved.default_retention.build, Retention::Forever);
+        assert_eq!(saved.single_use_history, 73);
+        settings.set_single_use_history("1001".into());
+        settings.invoke_changed();
+        assert_eq!(controller.store.load_settings().single_use_history, 73);
     }
 
     #[test]
@@ -1645,6 +1874,7 @@ mod tests {
             groups: vec![Group {
                 id: "work".into(),
                 name: "Work".into(),
+                parent_id: None,
             }],
         };
         assert_eq!(resolve_group(&mut groups, ""), (String::new(), false));

@@ -21,6 +21,7 @@ export struct OutputRow {
 
 // An action button of an app.
 export struct ActionButton {
+    description: string,
     id: string,
     name: string,
     kind: string,
@@ -97,8 +98,7 @@ export struct AppRow {
     initial: string,
     icon: image,
     has-icon: bool,
-    // Name of the group when this app is the first of its group, otherwise "".
-    group-header: string,
+    description: string,
     group-id: string,
     status: string,
     status-agent: bool,
@@ -123,6 +123,16 @@ export struct AppRow {
 export global ActionTreeBridge {
     callback toggle(string, string);
     callback filter(string, string);
+}
+
+// The Full Home list mixes headings and references into its app model.
+export struct HomeRow {
+    header: bool,
+    group-id: string,
+    label: string,
+    depth: int,
+    expanded: bool,
+    app-index: int,
 }
 
 // Shared state for icon-only reordering inside an app list.

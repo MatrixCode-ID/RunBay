@@ -329,6 +329,77 @@ fn agent_can_manage_and_run_apps() {
 }
 
 #[test]
+fn descriptions_preserve_omitted_values_and_clear_explicitly() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    let description = "First line.\n  Second line.";
+    let (error, _) = client.call("create_app", json!({"name":"Invalid","description":7}));
+    assert!(error);
+    let (error, result) = client.call(
+        "create_app",
+        json!({"name":"Example","description":description}),
+    );
+    assert!(!error, "{result}");
+    assert_eq!(result["app"]["description"], description);
+
+    let (error, _) = client.call("update_app", json!({"app_id":"example","name":"Renamed"}));
+    assert!(!error);
+    for args in [
+        json!({"app_id":"example","type":"folder","path":"/Checks"}),
+        json!({"app_id":"example","type":"separator","path":"/Checks"}),
+        json!({"app_id":"example","action_id":"build","description":description,"path":"/Checks"}),
+        json!({"app_id":"example","action_id":"build","name":"Compile","path":"/"}),
+    ] {
+        let (error, result) = client.call("set_action", args);
+        assert!(!error, "{result}");
+    }
+    let (_, list) = client.call("list_apps", json!({}));
+    assert_eq!(list["apps"].as_array().unwrap().len(), 1);
+    assert_eq!(list["apps"][0]["description"], description);
+    assert_eq!(list["apps"][0]["actions"][0]["description"], description);
+    let (_, app) = client.call("get_app", json!({"app_id":"example"}));
+    assert_eq!(app["description"], description);
+    let entries = app["actions"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| entry["type"] == "folder"));
+    assert!(entries.iter().any(|entry| entry["type"] == "separator"));
+    for invalid in [
+        json!({"app_id":"example","action_id":"build","description":false}),
+        json!({"app_id":"example","type":"separator","path":"/","description":"No"}),
+    ] {
+        assert!(client.call("set_action", invalid).0);
+    }
+    assert!(
+        client
+            .call("update_app", json!({"app_id":"example","description":{}}))
+            .0
+    );
+    assert!(
+        !client
+            .call("update_app", json!({"app_id":"example","description":null}))
+            .0
+    );
+    assert!(
+        !client
+            .call(
+                "set_action",
+                json!({"app_id":"example","action_id":"build","description":"  \n "})
+            )
+            .0
+    );
+    let (_, app) = client.call("get_app", json!({"app_id":"example"}));
+    assert!(app.get("description").is_none());
+    assert!(
+        app["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.get("description").is_none())
+    );
+}
+
+#[test]
 fn access_off_refuses_every_tool() {
     let dir = tempfile::tempdir().unwrap();
     let data = std::path::absolute(dir.path().join("data")).unwrap();

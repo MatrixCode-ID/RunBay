@@ -54,7 +54,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "list_apps",
-        description: "List the registered apps with id, name, group, order, last run status, and their actions.",
+        description: "List the registered apps with id, name, description, group, order, last run status, and their actions.",
         read_only: true,
         schema: || object(json!({}), &[]),
     },
@@ -177,6 +177,7 @@ pub const TOOLS: &[ToolDef] = &[
         schema: || {
             object(
                 json!({
+                    "description": { "type": ["string", "null"], "description": "Multiline plain text. Omit to preserve the current description; blank or null clears it." },
                     "name": { "type": "string" },
                     "group": { "type": "string", "description": "Group id; empty for the default group." },
                     "working_directory": { "type": "string" },
@@ -189,12 +190,13 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "update_app",
-        description: "Change app fields: name, group, order, working directory, shell, or environment.",
+        description: "Change app fields: name, description, group, order, working directory, shell, or environment.",
         read_only: false,
         schema: || {
             object(
                 json!({
                     "app_id": { "type": "string" },
+                    "description": { "type": ["string", "null"], "description": "Multiline plain text. Omit to preserve the current description; blank or null clears it." },
                     "name": { "type": "string" },
                     "group": { "type": "string" },
                     "order": { "type": "integer" },
@@ -236,7 +238,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "set_action",
-        description: "Create or update a runnable action, folder, or separator. Use type=folder with path and optional new_path, or type=separator with path and index. For actions, kind restores a missing standard role; existing kinds cannot change. An empty PowerShell script removes it. working_directory and env override the app.",
+        description: "Create or update a runnable action, folder, or separator. Use type=folder with path and optional new_path, or type=separator with path and index. Descriptions apply to executable entries. For actions, kind restores a missing standard role; existing kinds cannot change. An empty PowerShell script removes it. working_directory and env override the app.",
         read_only: false,
         schema: || {
             object(
@@ -249,6 +251,7 @@ pub const TOOLS: &[ToolDef] = &[
                     "index": { "type": "integer", "description": "Unique index among siblings. New entries append when omitted." },
                     "visible": { "type": "boolean", "description": "Show an action or folder subtree on the card. Hidden actions remain runnable." },
                     "kind": { "type": "string", "enum": ["build", "run", "buildRun", "custom"] },
+                    "description": { "type": ["string", "null"], "description": "Multiline plain text. Omit to preserve the current description; blank or null clears it." },
                     "name": { "type": "string" },
                     "icon": { "type": ["string", "null"], "description": "Action Material Symbol; null restores the default.", "enum": [null, "", "build", "play_arrow", "rocket_launch", "terminal", "refresh", "folder", "folder_open", "description", "settings", "desktop_windows", "bubble_chart", "code", "integration_instructions", "code_blocks", "data_object"] },
                     "script": { "type": "string" },

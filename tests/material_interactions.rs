@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use runbay::{
     ActionButton, ActionTreeBridge, ActionTreeRow, AppRow, CompactWindow, EditorBridge,
-    HistoryBridge, HistoryRow, IconPopup, MainWindow, MiniBridge, SettingsBridge, Theme,
+    HistoryBridge, HistoryRow, HomeRow, IconPopup, MainWindow, MiniBridge, SettingsBridge, Theme,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
@@ -129,6 +129,7 @@ fn grouped_more_centers_the_busy_indicator_in_all_modes() {
         ..AppRow::default()
     };
     let apps = ModelRc::new(VecModel::from(vec![app]));
+    full.set_home_rows(ModelRc::new(VecModel::from(vec![HomeRow::default()])));
     full.set_apps(apps.clone());
     compact.global::<MiniBridge>().set_apps(apps.clone());
     popup.global::<MiniBridge>().set_apps(apps);
@@ -140,7 +141,7 @@ fn grouped_more_centers_the_busy_indicator_in_all_modes() {
             1100,
             736,
             275,
-            208,
+            290,
         ),
         (
             "compact",
@@ -299,6 +300,7 @@ fn action_tree_exposes_eyes_filter_separator_and_hidden_run_offscreen() {
         ..AppRow::default()
     };
     let rows = Rc::new(VecModel::from(vec![app.clone()]));
+    full.set_home_rows(ModelRc::new(VecModel::from(vec![HomeRow::default()])));
     full.set_apps(ModelRc::from(rows.clone()));
     let clicked_run = Rc::new(RefCell::new(None));
     let target = clicked_run.clone();
@@ -308,13 +310,13 @@ fn action_tree_exposes_eyes_filter_separator_and_hidden_run_offscreen() {
     let pixels = snapshot(&window, "tree-card-separator-and-hidden-run");
     let outline = full.global::<Theme>().get_outline();
     assert!(
-        (196..219).any(|y| (24..30).any(|x| {
+        (278..301).any(|y| (24..30).any(|x| {
             let p = pixels[y * 1100 + x];
             (p.r, p.g, p.b) == (outline.red(), outline.green(), outline.blue())
         })),
         "the root separator is visible"
     );
-    click(&window, 230.0, 208.0);
+    click(&window, 230.0, 290.0);
     assert_eq!(clicked_run.borrow().as_deref(), Some("latest"));
 
     let filters = Rc::new(RefCell::new(Vec::new()));
@@ -331,14 +333,14 @@ fn action_tree_exposes_eyes_filter_separator_and_hidden_run_offscreen() {
         );
         filters.borrow_mut().clear();
         render(&window);
-        click(&window, 198.0, 208.0);
+        click(&window, 198.0, 290.0);
         assert!(!filters.borrow().is_empty(), "More opened");
         snapshot(&window, &format!("tree-filter-{count}"));
-        click(&window, 110.0, 240.0);
+        click(&window, 110.0, 322.0);
         window.dispatch_event(WindowEvent::KeyPressed { text: "h".into() });
         window.dispatch_event(WindowEvent::KeyReleased { text: "h".into() });
         assert_eq!(filters.borrow().iter().any(|text| text == "h"), count == 16);
-        click(&window, 400.0, 235.0);
+        click(&window, 400.0, 317.0);
     }
 }
 
@@ -534,29 +536,360 @@ fn chips_keep_filter_indices_and_history_rows_support_keyboard_selection() {
         actions: ModelRc::new(VecModel::from(actions)),
         ..AppRow::default()
     }])));
+    full.set_home_rows(ModelRc::new(VecModel::from(vec![HomeRow::default()])));
     let edits = Rc::new(Cell::new(0));
     let calls = edits.clone();
     full.on_edit_app(move |_| calls.set(calls.get() + 1));
     std::thread::sleep(std::time::Duration::from_millis(400));
     slint::platform::update_timers_and_animations();
     snapshot(&window, "app-menu-closed");
-    click(&window, 270.0, 170.0);
+    click(&window, 270.0, 252.0);
     snapshot(&window, "app-menu-light");
-    click(&window, 110.0, 202.0);
+    click(&window, 110.0, 284.0);
     snapshot(&window, "app-menu-after-edit");
     assert_eq!(edits.get(), 1, "app menu must retain its Edit action");
     let actions = Rc::new(RefCell::new(Vec::new()));
     let calls = actions.clone();
     full.on_run_action(move |_, id| calls.borrow_mut().push(id.to_string()));
-    click(&window, 268.0, 208.0);
+    click(&window, 268.0, 290.0);
     snapshot(&window, "overflow-menu-light");
-    click(&window, 110.0, 250.0);
+    click(&window, 110.0, 332.0);
     assert_eq!(actions.borrow().as_slice(), ["action-6"]);
-    click(&window, 268.0, 208.0);
-    click(&window, 110.0, 350.0);
+    click(&window, 268.0, 290.0);
+    click(&window, 110.0, 432.0);
     assert_eq!(
         actions.borrow().as_slice(),
         ["action-6"],
         "disabled actions must not run"
+    );
+}
+
+fn capture(
+    window: &MinimalSoftwareWindow,
+    width: usize,
+    height: usize,
+    name: &str,
+) -> Vec<Rgb8Pixel> {
+    slint::platform::update_timers_and_animations();
+    let mut pixels = vec![Rgb8Pixel::default(); width * height];
+    window.request_redraw();
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, width);
+    });
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.artefacts/RunBay/gui/app-group-navigator");
+    std::fs::create_dir_all(&folder).unwrap();
+    let rgb = pixels
+        .iter()
+        .flat_map(|p| [p.r, p.g, p.b])
+        .collect::<Vec<_>>();
+    image::save_buffer(
+        folder.join(format!("{name}.png")),
+        &rgb,
+        width as u32,
+        height as u32,
+        image::ColorType::Rgb8,
+    )
+    .unwrap();
+    pixels
+}
+
+fn scroll(window: &MinimalSoftwareWindow, x: f32, y: f32, delta_y: f32) {
+    let position = LogicalPosition::new(x, y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.0,
+        delta_y,
+    });
+}
+
+fn input(window: &MinimalSoftwareWindow, text: &str) {
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+}
+
+#[test]
+fn home_navigator_scopes_wheel_and_find_shortcuts_offscreen() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let full = MainWindow::new().unwrap();
+    window.set_size(PhysicalSize::new(1100, 736));
+    full.invoke_set_theme(1);
+    full.set_home_has_branches(true);
+    let mut labels = vec![
+        "All applications".into(),
+        "A very long group name that must elide in the dropdown".into(),
+    ];
+    labels.extend((2..11).map(|i| format!("Group {i}").into()));
+    full.set_home_group_labels(ModelRc::new(VecModel::from(labels)));
+    full.set_home_group_indents(ModelRc::new(VecModel::from(vec![
+        0, 0, 1, 2, 2, 1, 0, 1, 0, 0, 0,
+    ])));
+    full.set_home_group_counts(ModelRc::new(VecModel::from(
+        (1..12).rev().collect::<Vec<_>>(),
+    )));
+    full.set_apps(ModelRc::new(VecModel::from(vec![AppRow {
+        id: "example".into(),
+        name: "Example app".into(),
+        initial: "E".into(),
+        description: "App description.\nAn additional line with a longer explanation of the app."
+            .into(),
+        actions: ModelRc::new(VecModel::from(vec![ActionButton {
+            name: "Build".into(),
+            description: "Build description.\nAdditional notes.".into(),
+            icon_name: "build".into(),
+            enabled: true,
+            ..ActionButton::default()
+        }])),
+        bar_width: 32,
+        ..AppRow::default()
+    }])));
+    let mut rows = vec![HomeRow::default()];
+    rows.extend((0..18).map(|i| HomeRow {
+        header: true,
+        group_id: format!("g-{i}").into(),
+        label: format!("Branch {i}").into(),
+        expanded: true,
+        depth: i % 3,
+        ..HomeRow::default()
+    }));
+    full.set_home_rows(ModelRc::new(VecModel::from(rows)));
+    let handle = full.as_weak();
+    full.on_home_group_selected(move |index| {
+        handle.unwrap().set_home_group_index(index);
+    });
+    full.show().unwrap();
+    let initial = capture(&window, 1100, 736, "home-wide");
+    click(&window, 26.0, 156.0);
+    assert_eq!(full.get_home_group_index(), 10, "Previous wraps from All");
+    click(&window, 290.0, 156.0);
+    assert_eq!(full.get_home_group_index(), 0, "Next wraps to All");
+    scroll(&window, 135.0, 156.0, -120.0);
+    assert_eq!(
+        full.get_home_group_index(),
+        1,
+        "scrolling down over the dropdown picks Next"
+    );
+    scroll(&window, 135.0, 156.0, 120.0);
+    assert_eq!(
+        full.get_home_group_index(),
+        0,
+        "scrolling up over the dropdown picks Previous"
+    );
+    scroll(&window, 135.0, 156.0, -120.0);
+    scroll(&window, 135.0, 450.0, -380.0);
+    assert_eq!(
+        full.get_home_group_index(),
+        1,
+        "list wheel leaves selection intact"
+    );
+    let scrolled = capture(&window, 1100, 736, "home-list-scrolled");
+    assert_ne!(
+        initial[230 * 1100..400 * 1100],
+        scrolled[230 * 1100..400 * 1100]
+    );
+
+    click(&window, 145.0, 156.0);
+    assert!(full.get_home_group_popup_open());
+    capture(&window, 1100, 736, "home-dropdown");
+    scroll(&window, 145.0, 156.0, -120.0);
+    scroll(&window, 145.0, 300.0, -500.0);
+    assert_eq!(
+        full.get_home_group_index(),
+        1,
+        "wheel never changes selection while open"
+    );
+    capture(&window, 1100, 736, "home-dropdown-scrolled");
+    click(&window, 145.0, 356.0);
+    assert!(
+        full.get_home_group_index() > 5,
+        "wheel exposes options beyond the first page"
+    );
+    assert!(!full.get_home_group_popup_open());
+
+    let control: slint::SharedString = Key::Control.into();
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    input(&window, "f");
+    window.dispatch_event(WindowEvent::KeyReleased { text: control });
+    input(&window, "n");
+    assert_eq!(full.get_home_query(), "n", "Ctrl+F focuses Find");
+    scroll(&window, 135.0, 156.0, -120.0);
+    assert_eq!(
+        full.get_home_query(),
+        "n",
+        "group navigation keeps Find text"
+    );
+    key(&window, Key::Escape);
+    assert_eq!(full.get_home_query(), "", "Escape clears the focused field");
+
+    window.set_size(PhysicalSize::new(640, 560));
+    full.set_home_group_index(1);
+    capture(&window, 640, 560, "home-narrow-long-label");
+    let hover = |x, y, name: &str| {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(750));
+        capture(&window, 640, 560, name)
+    };
+    let inverse = full.global::<Theme>().get_inverse_surface();
+    for (x, y, name) in [
+        (105.0, 254.0, "app-description"),
+        (39.0, 290.0, "action-description"),
+    ] {
+        let pixels = hover(x, y, name);
+        assert!(
+            pixels
+                .iter()
+                .any(|p| (p.r, p.g, p.b) == (inverse.red(), inverse.green(), inverse.blue())),
+            "tooltip appears on {name}"
+        );
+    }
+}
+
+#[test]
+fn settings_defaults_and_data_render_in_both_themes_offscreen() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let full = MainWindow::new().unwrap();
+    full.set_page("settings".into());
+    let settings = full.global::<SettingsBridge>();
+    settings.set_retention_build(1);
+    settings.set_retention_run(0);
+    settings.set_retention_build_run(2);
+    settings.set_retention_custom(1);
+    settings.set_count_build("50".into());
+    settings.set_count_custom("25".into());
+    settings.set_single_use_history("50".into());
+    settings.set_data_hint(
+        "In use: C:/src/example/data. Restart RunBay to use the newly selected folder.".into(),
+    );
+    settings.set_autostart(true);
+    settings.set_data_custom(true);
+    let clicks = Rc::new(Cell::new(0));
+    let chosen = clicks.clone();
+    settings.on_choose_data_folder(move || chosen.set(chosen.get() + 1));
+    full.show().unwrap();
+    for (theme, scheme) in [(1, "light"), (2, "dark")] {
+        full.invoke_set_theme(theme);
+        for (width, size) in [(1100, "wide"), (640, "narrow")] {
+            window.set_size(PhysicalSize::new(width, 736));
+            render(&window);
+            click(&window, 100.0, 224.0);
+            let pixels = capture(
+                &window,
+                width as usize,
+                736,
+                &format!("settings-action-{scheme}-{size}"),
+            );
+            let leading = if width == 640 { (245, 194) } else { (253, 174) };
+            let icon = pixels[leading.1 * width as usize + leading.0];
+            let tonal = full.global::<Theme>().get_secondary_container();
+            assert_eq!(
+                (icon.r, icon.g, icon.b),
+                (tonal.red(), tonal.green(), tonal.blue())
+            );
+
+            click(&window, 100.0, 184.0);
+            let pixels = capture(
+                &window,
+                width as usize,
+                736,
+                &format!("settings-data-{scheme}-{size}"),
+            );
+            let (startup, data, edge, chooser) = if width == 640 {
+                (245, 390, 226, (280.0, 426.0))
+            } else {
+                (189, 289, 950, (895.0, 333.0))
+            };
+            let primary = full.global::<Theme>().get_primary();
+            let switch_pixels = |y: usize| {
+                (220..width as usize)
+                    .filter(|x| {
+                        let pixel = pixels[y * width as usize + x];
+                        (pixel.r, pixel.g, pixel.b)
+                            == (primary.red(), primary.green(), primary.blue())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let startup_track = switch_pixels(startup);
+            let data_track = switch_pixels(data);
+            assert!(startup_track.contains(&edge) && data_track.contains(&edge));
+            assert_eq!(startup_track, data_track, "the switch tracks share an edge");
+
+            let before = clicks.get();
+            click(&window, chooser.0, chooser.1);
+            assert_eq!(clicks.get(), before + 1);
+            settings.set_data_locked(true);
+            click(&window, chooser.0, chooser.1);
+            click(
+                &window,
+                if width == 640 { 241.0 } else { 933.0 },
+                data as f32,
+            );
+            assert_eq!(clicks.get(), before + 1, "locked chooser stays disabled");
+            assert!(settings.get_data_custom(), "locked switch stays unchanged");
+            settings.set_data_locked(false);
+            settings.set_data_custom(false);
+            click(&window, chooser.0, chooser.1);
+            assert_eq!(clicks.get(), before + 1, "chooser depends on the switch");
+            settings.set_data_custom(true);
+        }
+    }
+
+    use slint::platform::Key;
+    full.set_page("".into());
+    full.set_page("settings".into());
+    render(&window);
+    click(&window, 100.0, 224.0);
+    render(&window);
+    for _ in 0..45 {
+        key(&window, Key::Tab);
+        // Let the focus callback scroll the field into view before sending text.
+        slint::platform::update_timers_and_animations();
+        render(&window);
+        input(&window, "7");
+        if settings.get_single_use_history() != "50" {
+            break;
+        }
+    }
+    let frame = capture(
+        &window,
+        640,
+        736,
+        "settings-action-dark-narrow-focused-final-row",
+    );
+    assert_ne!(
+        settings.get_count_build(),
+        "50",
+        "Tab reaches Build's Last N count"
+    );
+    assert_eq!(settings.get_count_run(), "", "Off has no count field");
+    assert_eq!(
+        settings.get_count_build_run(),
+        "",
+        "Forever has no count field"
+    );
+    assert_ne!(
+        settings.get_count_custom(),
+        "25",
+        "Tab reaches Custom's Last N count"
+    );
+    assert_ne!(
+        settings.get_single_use_history(),
+        "50",
+        "Tab reaches the final numeric field"
+    );
+    let primary = full.global::<Theme>().get_primary();
+    assert!(
+        (260..695).any(|y| {
+            let pixel = frame[y * 640 + 239];
+            (pixel.r, pixel.g, pixel.b) == (primary.red(), primary.green(), primary.blue())
+        }),
+        "the focused field is revealed above the footer"
     );
 }

@@ -42,6 +42,9 @@ See the [current navigation specification](../specification.md#61-full).
   editor, show them on hover, and expose them through MCP. Find also matches
   app descriptions. The user approved these surfaces so descriptions are
   available without changing the card layout.
+- **2026-12-03** — Include the Settings layout update in the same execution
+  plan. Group Action defaults into Running, History retention, and Single-use
+  runs panels, and align the two switches in Startup & data.
 
 ## Dropdown interaction
 
@@ -89,4 +92,4 @@ records the approved behavior and the implementation details.
 
 ## Plan
 
-[Add the Home group navigator and app and action descriptions](../../plan/unexecuted/app-group-navigator.md)
+[Add the Home group navigator and descriptions, and refine Settings](../../plan/executed/app-group-navigator.md)

@@ -2,7 +2,7 @@
 
 import { ListView, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ActionBar, HiddenRunChip, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, OutputView, OutputBridge, ConsoleThemeButton, MenuSurface, MenuEntry } from "components.slint";
+import { ActionBar, HiddenRunChip, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, OutputView, OutputBridge, ConsoleThemeButton, MenuSurface, MenuEntry, AppName } from "components.slint";
 import { Span, OutputRow, ActionButton, RunRow, AppRow, Clock, AppDrag } from "types.slint";
 
 // Data and callbacks shared by the Compact window and the Icon popup.
@@ -127,8 +127,9 @@ component MiniAppRow inherits Rectangle {
             spacing: 2px;
             HorizontalLayout {
                 spacing: 6px;
-                Text {
+                AppName {
                     text: app.name;
+                    description: app.description;
                     color: Theme.on-surface;
                     font-weight: 600;
                     overflow: elide;

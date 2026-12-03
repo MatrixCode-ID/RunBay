@@ -2,6 +2,7 @@
 
 pub mod action_tree;
 pub mod atomic;
+mod group_tree;
 pub mod history;
 pub mod ids;
 pub mod model;

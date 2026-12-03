@@ -12,6 +12,10 @@ use super::model::{ActionKind, AppDef, DataLocation, Groups, Settings, WindowSta
 
 /// An app folder as loaded from disk: either a valid definition or an error message.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Valid apps are the common case. Keeping them inline preserves the public variant and avoids allocating a box for every app."
+)]
 pub enum LoadedApp {
     /// `app.json` was read and validated.
     Ok(AppDef),
@@ -189,6 +193,7 @@ impl Store {
 
     /// Saves groups.
     pub fn save_groups(&self, groups: &Groups) -> Result<()> {
+        groups.validate_parents().map_err(anyhow::Error::msg)?;
         write_json(&self.meta_dir().join("groups.json"), groups)
     }
 
@@ -570,7 +575,9 @@ mod tests {
                 height: 420,
             }),
             icon: None,
-            expanded_folders: Default::default(),
+            expanded_folders: [("example".into(), ["/Checks".into()].into())].into(),
+            home_group: crate::data::HomeGroup::Named("work".into()),
+            collapsed_groups: ["work".into(), "home".into()].into(),
         };
         store.save_window_state(&state).unwrap();
         assert_eq!(store.load_window_state(), state);

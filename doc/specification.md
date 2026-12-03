@@ -67,8 +67,8 @@ pointer, which always stays in the default folder next to the executable.
 <active data folder>/             ← defaults to <RunBay folder>/data/
   meta/                           ← owned by RunBay itself
     settings.json                 ← mode, theme, always on top, icon size, autostart, …
-    window-state.json             ← position/size per mode, last mode
-    groups.json                   ← groups and their order
+    window-state.json             ← position/size per mode, last mode, expansion and Home group
+    groups.json                   ← groups, parent IDs, and sibling order
     mcp-cache.json                ← GUI-owned MCP discovery cache
   apps/                           ← registered apps
     <app-id>/
@@ -99,12 +99,21 @@ pointer, which always stays in the default folder next to the executable.
 - Removing an app deletes `apps/<app-id>/` including its history, after
   confirmation.
 
+- `meta/groups.json` contains a `groups` array. Each group has a stable `id`,
+  a display `name`, and an optional `parentId`. Existing entries without a
+  parent load as top-level groups. Sibling order follows the stored array.
+  The view treats groups with missing or cyclic parent links as roots.
+  Writes reject missing parents, self-parenting, and cycles.
+- A nonempty app group ID outside this array gets a top-level section named
+  after the ID. An empty group ID puts the app under Ungrouped.
+
 ### 4.1 `app.json`
 
 ```json
 {
   "id": "my-app",
   "name": "My App",
+  "description": "Tools for local development.\nRequires the development SDK.",
   "group": "work",
   "order": 10,
   "icon": "icon.png",
@@ -115,6 +124,7 @@ pointer, which always stays in the default folder next to the executable.
     {
       "id": "build",
       "name": "Build",
+      "description": "Compile the application with the development profile.",
       "kind": "build",
       "icon": "build",
       "script": "actions/build.ps1",
@@ -147,6 +157,7 @@ pointer, which always stays in the default folder next to the executable.
 
 | Field | Values |
 | --- | --- |
+| `description` | Optional plain text on apps and executable actions. Blank text is unset and omitted from saved JSON. Line breaks are preserved. |
 | `shell` | `auto` (pwsh → powershell), `pwsh`, `powershell` |
 | `kind` | `build`, `run`, `buildRun`, `custom` |
 | `type` | `action` (default), `folder`, or `separator`. Only actions have a `kind`. |
@@ -383,8 +394,8 @@ restored only after its native frame has been initialized.
 ```
 ┌──────────────┬───────────────────────────────────┬─────────────┐
 │ Navigation   │ Output                            │ Action      │
-│ [group]      │ ▸ My App · Build    ● running     │ History     │
-│  ▸ App A  ●  │ ───────────────────────────────── │ (flyout,    │
+│ ‹ [group] ›  │ ▸ My App · Build    ● running     │ History     │
+│ [Find]       │ ───────────────────────────────── │ (flyout,    │
 │    Build Run │ 10:15:30 Restoring packages...    │  can be     │
 │    B+R  ⋯    │ 10:15:41 Build succeeded.         │  hidden)    │
 │  ▸ App B  ✓  │                                   │             │
@@ -392,20 +403,45 @@ restored only after its native frame has been initialized.
 └──────────────┴───────────────────────────────────┴─────────────┘
 ```
 
-- **Navigation**: apps grouped by group. Dragging starts only from the app icon
-  and reorders cards within the same group in Full, Compact, and the Icon app
-  list. A line marks the insertion position, edge dragging scrolls the list,
-  and dropping saves the order. A click or cancelled/outside drop leaves the
-  order unchanged. *Move up* / *Move down* remain in the Full app menu; moving
-  between groups uses the editor. Each app shows its icon, name, badge, and
-  action bar. Below the app, its active/last runs are
-  listed; selecting one shows its output in the Output panel.
+- The **Group Navigator** uses a 32 px row above the app list, with fixed
+  Previous and Next buttons around a stretching dropdown in a shared rounded frame
+  with inset separators. The options start with
+  **All applications**, list named groups in tree order with indentation,
+  and end with **Ungrouped** when it has apps. Each option shows its app count.
+  Previous and Next wrap. Over the closed navigator, scrolling up selects the
+  previous group and scrolling down selects the next. With the dropdown open,
+  the wheel scrolls its options.
+  A selected group includes its own apps and its descendants. The selected
+  group's header is omitted. All includes error cards for unloadable apps.
+- Click a group header to expand or collapse its branch. The
+  global control collapses the current branches when all are expanded and
+  expands them otherwise. Selection and collapsed group IDs are saved in
+  `homeGroup` and `collapsedGroups` in `window-state.json`. All and expanded
+  groups are the defaults. A missing saved selection returns to All.
+- **Ctrl+F** focuses **Search apps…** on Full Home. Find matches
+  case-insensitive substrings in app names and descriptions within the selected
+  group tree. An outlined expand/collapse button sits beside the search field.
+  Changing groups keeps the query. Search temporarily reveals
+  matching paths, and group controls operate on the filtered branches. Escape
+  clears the focused search field and restores normal expansion. The query
+  and search-time expansion are session state. Filtering and collapsing
+  preserve active runs and the selected output. Compact and Icon keep the
+  complete app list and overall run status.
+- Dragging an app card starts only from its icon and reorders cards
+  within the same group in Full, Compact, and the Icon app list. A line marks
+  the insertion position, edge dragging scrolls the list, and dropping saves
+  the order. A filtered drop preserves the relative order of hidden apps.
+  A click or cancelled drop leaves the order unchanged. *Move up* and *Move down*
+  remain in the Full app menu. Each app shows its icon, name, badge, and action
+  bar. Selecting an active or last run beneath the card displays its output.
 - Card header More buttons share a fixed trailing position; app names and agent
   chips elide to fit without shifting the status badge or More button.
+  The app name shows its description on hover in Full, Compact, and Icon.
 - **Output**: output of the selected run (live while running). Multiple active
   runs are shown as tabs.
 - Action controls use consistently sized, centered icon-only buttons with action
-  name tooltips (32 px square in Full, Compact, and Icon). More is a 32 px
+  name tooltips (32 px square in Full, Compact, and Icon). Direct and overflow
+  action controls include any description as wrapped plain text. More is a 32 px
   circular icon button; it never stretches to fill the card header.
 - The action bar shows visible root actions in sibling order and root
   separators as 1 px vertical rules in 8 px slots. More opens the scrollable
@@ -496,10 +532,10 @@ always on top.
 
 App editor dialog (from Full; Compact/Icon open Full for this):
 
-- Name, group, icon (pick a png/ico/svg file → copied to
+- Name, optional multiline description, group, icon (pick a png/ico/svg file → copied to
   `data/apps/<app-id>/icon.<ext>`, replacing the previous icon), working
   directory (folder picker), shell, environment variables (key/value table).
-- Action list: name, action icon (Material Symbols picker with preview and a
+- Action list: name, optional multiline description for executable actions, action icon (Material Symbols picker with preview and a
   Default for action choice, plus **Image…** / **Remove image** for a custom
   png/ico/svg that replaces the symbol), script, working directory/env override, `whenRunning`,
   retention, child process policy, and the persistent indicator for Custom
@@ -528,8 +564,11 @@ App editor dialog (from Full; Compact/Icon open Full for this):
   `actions/<action-id>.ps1`. *Open in external editor* writes the current script
   to its file right away (the app must have been saved once); *Reload* reads the
   file back after editing it outside.
-- Groups are chosen by typing a group name: an existing group (by name or id) is
-  used, a new name creates the group in `groups.json`.
+- The Group field displays only the entered or assigned group. Type a group
+  name or ID to use an existing group, or enter a new name to create a group in
+  `groups.json`. Choose an eligible parent in tree order or
+  select Top level. Saving a parent change moves the whole group, including
+  app assignments and descendants, by its existing ID.
 - Validation: app names are unique; the working directory must exist when an
   action runs (otherwise the run fails with a clear message).
 
@@ -559,9 +598,18 @@ Groups by category:
 
 - Appearance: Interface (application and console themes), Floating window (icon size and
   Compact/Icon always-on-top), Taskbar (Full/Compact), Output (line limit).
-- Startup & data: Startup (Load with Windows), Data (custom folder and chooser).
-- Action defaults: Running (when still running), History retention (Build, Run,
-  Build + Run, Custom, single-use runs kept per app).
+- In **Startup & data**, the Load with Windows and Use another data folder
+  switches share a trailing edge at regular widths and a leading edge when stacked.
+  Choose folder sits beneath the switch in the Data section with the folder
+  hint. Its availability follows the custom folder switch and launch override.
+- In **Action defaults**, a tonal terminal icon marks the heading. Three rounded,
+  outlined panels hold Running, History retention, and Single-use runs kept
+  per app. Running and single-use retention place their controls on the trailing
+  side at regular widths. History retention lists Build, Run, Build + Run, and
+  Custom beneath a tonal heading. The segmented controls align in one column
+  and Last N reveals the count and its unit below its control. At narrow
+  widths controls stack below their row labels. Existing settings JSON uses
+  the same fields and values.
 - Updates: Automatic updates (switch with status hint), Manual check (separate
   item with a tonal Check now button).
 - Agents: Connect (Claude Code, Claude Desktop, Codex), MCP access (selector and
@@ -987,7 +1035,7 @@ Read-only (never need confirmation):
 | Tool | Purpose |
 | --- | --- |
 | `help` | Feature overview with no arguments; optional `topic` selects a feature guide or exact tool reference, with arguments/defaults, constraints, results, and JSON examples. Unknown topics list valid topics/tools. Server instructions advertise help; guides cover apps, actions, running, output, history, settings, and agents. Catalog-backed references stay current with tools. Help changes no user data and follows existing read access rules. |
-| `list_apps` | Apps with id, name, group, order, last run status, and their actions |
+| `list_apps` | Apps with id, name, description, group, order, last run status, and their actions with descriptions |
 | `get_app` | One app with all settings, actions, and script contents |
 | `list_runs` | Run history, filterable by app, action, status, and source; newest first, with `limit` |
 | `get_run` | Status, exit code, start/end, source, and log path of one run |
@@ -1023,7 +1071,7 @@ Edit apps (confirmation in *Ask first*):
 
 | Tool | Purpose |
 | --- | --- |
-| `create_app` | Add an app (name, group, working directory, shell, env) |
+| `create_app` | Add an app (name, description, group, working directory, shell, env) |
 | `update_app` | Change app fields, order, or group |
 | `delete_app` | Remove an app and its history; **always** confirmed in the GUI, even when *Unrestricted* |
 | `set_app_icon` | Copy an image file (png/ico/svg) as the app icon |
@@ -1036,6 +1084,11 @@ returns all typed action entries. `set_action` accepts `type`, `path`,
 `index`, and `visible`. Use `new_path` with a folder to rename or move it.
 Sibling index collisions name the conflicting entry. Standard roles and hidden
 actions remain runnable by ID; folders and separators cannot run.
+
+`create_app`, `update_app`, and executable-action `set_action` accept a
+multiline string or `null` for `description`. An omitted key preserves the
+description on updates. Empty or whitespace-only text and `null` clear it.
+`list_apps` and `get_app` return configured descriptions.
 
 For a runnable action, `set_action` also accepts `child_processes` and, for
 Custom actions, `persistent`. The MCP help topic `groups` shows examples.

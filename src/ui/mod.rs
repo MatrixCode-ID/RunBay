@@ -5,6 +5,7 @@ mod agent;
 mod convert;
 mod editor;
 mod history;
+mod home;
 mod lifecycle;
 mod mcp_setup;
 mod modes;
@@ -92,7 +93,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     );
     let window = MainWindow::new().context("cannot create the window")?;
     window.set_version(crate::VERSION.into());
-    let expanded_folders = store.load_window_state().expanded_folders;
+    let window_state = store.load_window_state();
     let controller = Rc::new(Controller {
         window: window.as_weak(),
         manager: manager.clone(),
@@ -121,7 +122,8 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         icon_timer: RefCell::new(None),
         state: RefCell::new(State {
             output: Rc::new(VecModel::default()),
-            expanded_folders,
+            expanded_folders: window_state.expanded_folders,
+            home: home::HomeView::new(window_state.home_group, window_state.collapsed_groups),
             ..State::default()
         }),
     });
@@ -132,6 +134,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     controller.bind_callbacks(&window);
     controller.bind_editor();
     controller.bind_app_drag();
+    controller.bind_home();
     controller.bind_action_trees();
     controller.bind_settings();
     controller.bind_history();
@@ -196,6 +199,7 @@ struct State {
     action_filters: HashMap<String, String>,
     history_action_keys: Vec<(bool, String)>,
     groups: Groups,
+    home: home::HomeView,
     /// History records per app, newest last (cache).
     history: HashMap<String, Vec<RunRecord>>,
     /// The run shown in the output panel.
@@ -895,14 +899,6 @@ impl Controller {
     fn refresh_nav(&self) {
         let st = self.state.borrow();
         let displayed = st.displayed.clone();
-        let group_name = |id: &str| -> String {
-            st.groups
-                .groups
-                .iter()
-                .find(|g| g.id == id)
-                .map(|g| g.name.clone())
-                .unwrap_or_else(|| id.to_string())
-        };
         let group_rank = |id: &str| -> usize {
             if id.is_empty() {
                 return 0;
@@ -919,25 +915,11 @@ impl Controller {
             LoadedApp::Errored { .. } => (usize::MAX, i32::MAX),
         });
         let mut rows = Vec::new();
-        let mut last_group: Option<String> = None;
         for loaded in apps {
             let row = match loaded {
                 LoadedApp::Ok(app) => {
-                    let group = app.group.clone();
-                    let header = if last_group.as_deref() != Some(group.as_str()) {
-                        last_group = Some(group.clone());
-                        if group.is_empty() && rows.is_empty() {
-                            String::new()
-                        } else if group.is_empty() {
-                            "Other".to_string()
-                        } else {
-                            group_name(&group)
-                        }
-                    } else {
-                        String::new()
-                    };
                     let history = st.history.get(&app.id).map(Vec::as_slice).unwrap_or(&[]);
-                    self.app_row(app, header, history, displayed.as_deref())
+                    self.app_row(app, history, displayed.as_deref())
                 }
                 LoadedApp::Errored { id, error } => AppRow {
                     id: id.into(),
@@ -960,6 +942,7 @@ impl Controller {
         let model = ModelRc::new(VecModel::from(rows));
         self.ui().set_apps(model.clone());
         self.each_mini(|g| g.set_apps(model.clone()));
+        self.refresh_home();
         self.sync_clock();
         let agent_running = self
             .manager
@@ -972,13 +955,7 @@ impl Controller {
         self.refresh_tray();
     }
 
-    fn app_row(
-        &self,
-        app: &AppDef,
-        group_header: String,
-        history: &[RunRecord],
-        displayed: Option<&str>,
-    ) -> AppRow {
+    fn app_row(&self, app: &AppDef, history: &[RunRecord], displayed: Option<&str>) -> AppRow {
         let active = self.manager.active_for_app(&app.id);
         let active_infos: Vec<_> = active.iter().map(Run::info).collect();
         let button = |action: &crate::data::ActionDef| -> ActionButton {
@@ -996,6 +973,7 @@ impl Controller {
             ActionButton {
                 id: action.id.clone().into(),
                 name: action.name.clone().into(),
+                description: action.description.as_deref().unwrap_or_default().into(),
                 kind: format!("{:?}", action.kind).to_lowercase().into(),
                 icon_name: action.icon_name().into(),
                 has_image: image.is_some(),
@@ -1150,7 +1128,7 @@ impl Controller {
             initial: convert::initial(&app.name).into(),
             icon,
             has_icon,
-            group_header: group_header.into(),
+            description: app.description.as_deref().unwrap_or_default().into(),
             group_id: app.group.clone().into(),
             status: status.into(),
             status_agent,
