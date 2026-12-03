@@ -1,5 +1,7 @@
 # RunBay
 
+**RunBay is your AI agent’s best friend.**
+
 A small, fast Windows tool to build and run your applications from one place.
 
 Register your apps, give each one Build / Run / Build+Run and custom actions
