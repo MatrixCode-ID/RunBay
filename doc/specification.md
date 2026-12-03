@@ -564,11 +564,18 @@ App editor dialog (from Full; Compact/Icon open Full for this):
   `actions/<action-id>.ps1`. *Open in external editor* writes the current script
   to its file right away (the app must have been saved once); *Reload* reads the
   file back after editing it outside.
-- The Group field displays only the entered or assigned group. Type a group
-  name or ID to use an existing group, or enter a new name to create a group in
-  `groups.json`. Choose an eligible parent in tree order or
-  select Top level. Saving a parent change moves the whole group, including
-  app assignments and descendants, by its existing ID.
+- The App Editor's Group selector lists existing groups in tree order. Its
+  closed value is blank when the app has no group. Choose **Ungrouped** to
+  clear the assignment.
+- **Manage groups** on Full Home creates, renames, reparents, and deletes
+  saved app groups. Group names are unique ignoring case and surrounding
+  spaces. Renaming or changing the parent keeps the group ID, including its
+  app assignments and descendants. Choose an eligible parent or **Top level**.
+- Deleting a group requires confirmation. Its direct apps and subgroups move
+  to the group's parent. At the top level, its apps become ungrouped and its
+  direct subgroups become top-level groups. RunBay appends moved apps after
+  the destination's existing apps in their original relative order. App data,
+  action definitions, run history, and active runs are preserved.
 - Validation: app names are unique; the working directory must exist when an
   action runs (otherwise the run fails with a clear message).
 
@@ -985,6 +992,8 @@ RunBay (GUI, single instance)  ← runs actions, stores data, updates the UI
   initialization and initialized messages, and forwards the request. With no
   usable cache, initialization connects immediately. The bridge never builds its
   own tool catalog.
+- If a bound pipe is busy during startup, the bridge waits for it within the
+  same 10-second deadline used for launching the host and replaying initialization.
 - The stream is the agent session. The GUI initializes a two-worker Tokio runtime
   lazily and runs blocking confirmations/execution away from its UI/runtime threads.
 - A pipe closure fails in-flight requests with JSON-RPC error -32000,

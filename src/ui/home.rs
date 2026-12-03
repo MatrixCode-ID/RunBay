@@ -20,6 +20,11 @@ pub(super) struct HomeView {
 }
 
 impl HomeView {
+    pub fn forget_group(&mut self, id: &str) {
+        self.collapsed.remove(id);
+        self.search_collapsed.remove(id);
+    }
+
     pub fn new(selected: HomeGroup, collapsed: BTreeSet<String>) -> Self {
         Self {
             selected,

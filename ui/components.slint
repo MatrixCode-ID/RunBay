@@ -153,6 +153,7 @@ export component Dropdown inherits Rectangle {
     in property <[int]> option-counts;
     in property <length> right-padding: 12px;
     in property <bool> framed: true;
+    in property <bool> show-value: true;
     in-out property <int> current-index;
     out property <string> current-value: current-index >= 0 && current-index < model.length ? model[current-index] : "";
     in property <bool> enabled: true;
@@ -215,7 +216,7 @@ export component Dropdown inherits Rectangle {
         padding-right: root.right-padding;
         spacing: 8px;
         Text {
-            text: root.current-value;
+            text: root.show-value ? root.current-value : "";
             color: Theme.on-surface;
             font-size: Theme.body-medium;
             vertical-alignment: center;

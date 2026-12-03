@@ -4,7 +4,7 @@ import { ListView, LineEdit, TextEdit, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { ActionBar, HiddenRunChip, PanelSplitter, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, DialogFrame, PillButton, TooltipContent, OutputView, ConsoleThemeButton, TitleBar, MenuSurface, MenuEntry, Dropdown, TextField, AppName } from "components.slint";
 import { Span, OutputRow, ActionButton, RunRow, AppRow, HomeRow, Clock, AppDrag } from "types.slint";
-import { EditorPage, SettingsPage, HistoryFlyout, AboutDialog, AgentConnectionResult, SettingsBridge } from "pages.slint";
+import { EditorPage, GroupBridge, GroupManagerPage, SettingsPage, HistoryFlyout, AboutDialog, AgentConnectionResult, SettingsBridge } from "pages.slint";
 
 component AppCard inherits Rectangle {
     in property <AppRow> app;
@@ -598,6 +598,7 @@ export component MainWindow inherits Window {
                     }
                     HorizontalLayout {
                         padding: 12px;
+                        spacing: 8px;
                         alignment: start;
                         SymbolButton {
                             icon: Icons.add;
@@ -605,6 +606,11 @@ export component MainWindow inherits Window {
                             style: "tonal";
                             size: 40px;
                             clicked => { root.add-app(); }
+                        }
+                        PillButton {
+                            y: (parent.height - self.height) / 2;
+                            text: "Manage groups";
+                            clicked => { GroupBridge.open(); }
                         }
                     }
                     Rectangle {
@@ -820,6 +826,12 @@ export component MainWindow inherits Window {
     if page == "editor": EditorPage {
         y: root.caption-height;
         height: parent.height - root.caption-height;
+    }
+
+    if page == "groups": GroupManagerPage {
+        y: root.caption-height;
+        height: parent.height - root.caption-height;
+        close => { root.page = ""; }
     }
 
     if page == "settings": SettingsPage {

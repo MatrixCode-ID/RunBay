@@ -4,6 +4,7 @@
 mod agent;
 mod convert;
 mod editor;
+mod groups;
 mod history;
 mod home;
 mod lifecycle;
@@ -135,6 +136,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     controller.bind_editor();
     controller.bind_app_drag();
     controller.bind_home();
+    controller.bind_groups();
     controller.bind_action_trees();
     controller.bind_settings();
     controller.bind_history();

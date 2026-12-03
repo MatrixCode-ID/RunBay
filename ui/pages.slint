@@ -62,13 +62,10 @@ export global EditorBridge {
     in-out property <[EnvRow]> action-env;
     in-out property <string> error;
     in-out property <string> name;
-    in-out property <string> group;
-    in-out property <[string]> parent-labels;
-    in-out property <[int]> parent-indents;
-    in-out property <[string]> parent-ids;
-    in-out property <int> parent-index;
-    in-out property <bool> parent-changed;
-    callback group-edited(string);
+    in-out property <int> group-index;
+    in-out property <[string]> group-labels;
+    in-out property <[int]> group-indents;
+    in-out property <[string]> group-ids;
     in-out property <string> app-description;
     in-out property <string> action-description;
     in-out property <string> working-directory;
@@ -116,6 +113,25 @@ export struct AgentConnection {
     name: string,
     detail: string,
     reconnect: bool,
+}
+
+export global GroupBridge {
+    in-out property <[string]> group-labels;
+    in-out property <[int]> group-indents;
+    in-out property <[string]> group-ids;
+    in-out property <int> group-index;
+    in-out property <[string]> parent-labels;
+    in-out property <[int]> parent-indents;
+    in-out property <[string]> parent-ids;
+    in-out property <int> parent-index;
+    in-out property <string> name;
+    in-out property <string> saved-name;
+    in-out property <string> delete-message;
+    in-out property <string> error;
+    callback open();
+    callback select(int);
+    callback save();
+    callback remove();
 }
 
 export global SettingsBridge {
@@ -334,7 +350,6 @@ export component EditorPage inherits Rectangle {
     in-out property <[EnvRow]> action-env <=> EditorBridge.action-env;
     in-out property <string> error <=> EditorBridge.error;
     in-out property <string> name <=> EditorBridge.name;
-    in-out property <string> group <=> EditorBridge.group;
     in-out property <string> working-directory <=> EditorBridge.working-directory;
     in-out property <int> shell-index <=> EditorBridge.shell-index;
     in-out property <string> action-name <=> EditorBridge.action-name;
@@ -486,27 +501,12 @@ export component EditorPage inherits Rectangle {
                         FieldLabel { text: "Description (optional)"; }
                         DescriptionField { text <=> EditorBridge.app-description; }
                         FieldLabel { text: "Group"; }
-                        TextField {
-                            text <=> group;
-                            label: "Group";
-                            edited(text) => { EditorBridge.group-edited(text); }
-                        }
-                        if group != "": VerticalLayout {
-                            spacing: 6px;
-                            FieldLabel { text: "Parent group"; }
-                            Dropdown {
-                                accessible-label: "Parent group";
-                                model: EditorBridge.parent-labels;
-                                option-indents: EditorBridge.parent-indents;
-                                current-index <=> EditorBridge.parent-index;
-                                selected => { EditorBridge.parent-changed = true; }
-                            }
-                            Text {
-                                text: "Changing the parent moves the whole group.";
-                                color: Theme.on-surface-variant;
-                                font-size: Theme.body-small;
-                                wrap: word-wrap;
-                            }
+                        Dropdown {
+                            accessible-label: "Group";
+                            model: EditorBridge.group-labels;
+                            option-indents: EditorBridge.group-indents;
+                            current-index <=> EditorBridge.group-index;
+                            show-value: self.current-index != 0;
                         }
                         FieldLabel { text: "Icon (png, ico, svg)"; }
                         HorizontalLayout {
@@ -864,6 +864,119 @@ export component EditorPage inherits Rectangle {
         }
     }
 
+}
+
+export component GroupManagerPage inherits Rectangle {
+    callback close();
+    private property <bool> confirming;
+    private property <bool> creating: GroupBridge.group-index == 0;
+    background: Theme.surface;
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+            SymbolButton {
+                icon: Icons.arrow-back;
+                tooltip: "Back";
+                clicked => { root.close(); }
+            }
+            Text {
+                text: "Manage groups";
+                color: Theme.on-surface;
+                font-size: Theme.title-large;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        group-scroll := ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                padding: 24px;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: start;
+                    VerticalLayout {
+                        width: min(520px, group-scroll.visible-width - 48px);
+                        spacing: 12px;
+                        alignment: start;
+                        if !root.confirming: VerticalLayout {
+                            spacing: 6px;
+                            FieldLabel { text: "Group"; }
+                            Dropdown {
+                                model: GroupBridge.group-labels;
+                                option-indents: GroupBridge.group-indents;
+                                current-index <=> GroupBridge.group-index;
+                                accessible-label: "Group to manage";
+                                selected => { GroupBridge.select(self.current-index); }
+                            }
+                            FieldLabel { text: "Name"; }
+                            TextField {
+                                text <=> GroupBridge.name;
+                                label: "Group name";
+                            }
+                            FieldLabel { text: "Parent group"; }
+                            Dropdown {
+                                model: GroupBridge.parent-labels;
+                                option-indents: GroupBridge.parent-indents;
+                                current-index <=> GroupBridge.parent-index;
+                                accessible-label: "Parent group";
+                            }
+                        }
+                        if root.confirming: VerticalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Delete " + GroupBridge.saved-name + "?";
+                                font-size: Theme.title-medium;
+                                color: Theme.on-surface;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: GroupBridge.delete-message;
+                                color: Theme.on-surface-variant;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if GroupBridge.error != "": Text {
+                            text: GroupBridge.error;
+                            color: Theme.error;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            if !root.confirming: PillButton {
+                                text: root.creating ? "Create group" : "Save group";
+                                style: "filled";
+                                clicked => { GroupBridge.save(); }
+                            }
+                            if !root.confirming && !root.creating: PillButton {
+                                text: "Delete group";
+                                clicked => {
+                                    GroupBridge.error = "";
+                                    root.confirming = true;
+                                }
+                            }
+                            if root.confirming: PillButton {
+                                text: "Cancel";
+                                clicked => { root.confirming = false; }
+                            }
+                            if root.confirming: PillButton {
+                                text: "Delete group";
+                                style: "danger";
+                                clicked => {
+                                    GroupBridge.remove();
+                                    if GroupBridge.error == "" { root.confirming = false; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 component ActionDefaultsPanel inherits Rectangle {

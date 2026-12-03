@@ -7,10 +7,10 @@ use std::rc::Rc;
 use anyhow::{Context, Result, bail};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use super::{Controller, convert};
+use super::{Controller, convert, groups::GroupOptions};
 use crate::data::{
-    ACTION_ICONS, ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey, Group,
-    Groups, Retention, Shell, Visibility, WhenRunning, action_tree, icon_extension, ids,
+    ACTION_ICONS, ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey,
+    Retention, Shell, Visibility, WhenRunning, action_tree, icon_extension, ids,
     optional_description,
 };
 use crate::platform;
@@ -208,38 +208,6 @@ pub fn when_running_of(index: i32) -> WhenRunning {
     }
 }
 
-/// Maps the group text of the editor to a group id, creating the group when it is new.
-/// Matching is by id or by name, ignoring case; empty text is the default group.
-pub fn resolve_group(groups: &mut Groups, text: &str) -> (String, bool) {
-    let text = text.trim();
-    if text.is_empty() {
-        return (String::new(), false);
-    }
-    if let Some(g) = groups
-        .groups
-        .iter()
-        .find(|g| g.name.eq_ignore_ascii_case(text) || g.id.eq_ignore_ascii_case(text))
-    {
-        return (g.id.clone(), false);
-    }
-    let id = ids::unique_slug(text, |s| groups.groups.iter().any(|g| g.id == s));
-    groups.groups.push(Group {
-        id: id.clone(),
-        name: text.to_string(),
-        parent_id: None,
-    });
-    (id, true)
-}
-
-fn current_group_matches(groups: &Groups, group_id: &str, text: &str) -> bool {
-    groups
-        .groups
-        .iter()
-        .find(|group| group.id == group_id)
-        .map_or(group_id, |group| group.name.as_str())
-        == text.trim()
-}
-
 fn env_rows(env: &std::collections::BTreeMap<String, String>) -> Vec<EnvRow> {
     env.iter()
         .map(|(k, v)| EnvRow {
@@ -328,13 +296,12 @@ impl Controller {
         g.set_name(draft.app.name.clone().into());
         g.set_app_description(draft.app.description.as_deref().unwrap_or_default().into());
         let groups = self.store.load_groups();
-        let group_name = groups
-            .groups
-            .iter()
-            .find(|x| x.id == draft.app.group)
-            .map_or(draft.app.group.clone(), |x| x.name.clone());
-        g.set_group(group_name.into());
-        self.refresh_group_parents(&groups, &draft.app.group, &g.get_group());
+        let options = GroupOptions::app_choices(&groups, &draft.app.group);
+        let group_index = options.index_of(&draft.app.group);
+        g.set_group_labels(ModelRc::new(VecModel::from(options.labels)));
+        g.set_group_indents(ModelRc::new(VecModel::from(options.indents)));
+        g.set_group_ids(ModelRc::new(VecModel::from(options.ids)));
+        g.set_group_index(group_index);
         g.set_working_directory(draft.app.working_directory.clone().into());
         g.set_shell_index(match draft.app.shell {
             Shell::Auto => 0,
@@ -347,45 +314,6 @@ impl Controller {
         self.refresh_editor_icon();
         self.load_selected_action();
         ui.set_page("editor".into());
-    }
-
-    fn refresh_group_parents(&self, groups: &Groups, original: &str, text: &str) {
-        let ui = self.ui();
-        let g = ui.global::<EditorBridge>();
-        let mut preview = groups.clone();
-        let id = if current_group_matches(groups, original, text) {
-            original.to_owned()
-        } else {
-            resolve_group(&mut preview, text).0
-        };
-        let mut unavailable = std::collections::HashSet::from([id.as_str()]);
-        let mut labels = vec![SharedString::from("Top level")];
-        let mut indents = vec![0];
-        let mut ids = vec![SharedString::default()];
-        let mut selected = 0;
-        let tree = preview.preorder();
-        let parent = tree
-            .iter()
-            .find(|node| node.group.id == id)
-            .and_then(|node| node.parent);
-        for node in tree {
-            let group = node.group.id.as_str();
-            if group == id || node.parent.is_some_and(|p| unavailable.contains(p)) {
-                unavailable.insert(group);
-                continue;
-            }
-            if parent == Some(group) {
-                selected = ids.len() as i32;
-            }
-            labels.push(node.group.name.as_str().into());
-            indents.push(node.depth as i32);
-            ids.push(group.into());
-        }
-        g.set_parent_labels(ModelRc::new(VecModel::from(labels)));
-        g.set_parent_indents(ModelRc::new(VecModel::from(indents)));
-        g.set_parent_ids(ModelRc::new(VecModel::from(ids)));
-        g.set_parent_index(selected);
-        g.set_parent_changed(false);
     }
 
     fn refresh_editor_icon(&self) {
@@ -659,14 +587,6 @@ impl Controller {
                 }
             }
         };
-        let weak = Rc::downgrade(self);
-        g.on_group_edited(move |text| {
-            if let Some(c) = weak.upgrade()
-                && let Some(draft) = c.editor.borrow().as_ref()
-            {
-                c.refresh_group_parents(&c.store.load_groups(), &draft.app.group, &text);
-            }
-        });
         g.on_script_line_count(|script| {
             (script.bytes().filter(|&byte| byte == b'\n').count() + 1) as i32
         });
@@ -1139,32 +1059,21 @@ impl Controller {
             bail!("the app name is empty");
         }
         let env = env_of(&d.app_env)?;
-        let mut groups = self.store.load_groups();
-        let group_text = g.get_group();
-        let (group, new_group) = if current_group_matches(&groups, &d.app.group, &group_text) {
-            (d.app.group.clone(), false)
-        } else {
-            resolve_group(&mut groups, &group_text)
-        };
-        let edit_parent = g.get_parent_changed() && !group.is_empty();
-        if edit_parent {
-            let parent = g
-                .get_parent_ids()
-                .row_data(g.get_parent_index() as usize)
-                .context("Choose a valid parent group.")?;
-            let parent_id = (!parent.is_empty()).then(|| parent.to_string());
-            if let Some(entry) = groups.groups.iter_mut().find(|entry| entry.id == group) {
-                entry.parent_id = parent_id;
-            } else {
-                groups.groups.push(Group {
-                    id: group.clone(),
-                    name: group.clone(),
-                    parent_id,
-                });
-            }
-        }
-        if new_group || edit_parent {
-            groups.validate_parents().map_err(anyhow::Error::msg)?;
+        let group = g
+            .get_group_ids()
+            .row_data(g.get_group_index() as usize)
+            .context("Choose a valid app group.")?;
+        let change_group = d.is_new || group.as_str() != d.app.group;
+        if change_group
+            && !group.is_empty()
+            && !self
+                .store
+                .load_groups()
+                .groups
+                .iter()
+                .any(|saved| saved.id == group.as_str())
+        {
+            bail!("This group no longer exists.");
         }
 
         let mut app = if d.is_new {
@@ -1181,7 +1090,9 @@ impl Controller {
         let previous = app.clone();
         app.name = name;
         app.description = optional_description(&g.get_app_description());
-        app.group = group;
+        if change_group {
+            app.group = group.to_string();
+        }
         app.working_directory = g.get_working_directory().trim().to_string();
         app.shell = match g.get_shell_index() {
             1 => Shell::Pwsh,
@@ -1267,9 +1178,6 @@ impl Controller {
                 }
             }
             None => {}
-        }
-        if new_group || edit_parent {
-            self.store.save_groups(&groups)?;
         }
         self.store.save_app(&app)?;
         let _ = self.manager.apply_history_retention(&app);
@@ -1660,7 +1568,7 @@ mod tests {
         }
 
         controller.bind_home();
-        let groups: Groups = serde_json::from_value(serde_json::json!({"groups":[
+        let groups: crate::data::Groups = serde_json::from_value(serde_json::json!({"groups":[
             {"id":"work","name":"Work"},
             {"id":"child","name":"Child","parentId":"work"},
             {"id":"nested","name":"Nested","parentId":"child"},
@@ -1765,12 +1673,12 @@ mod tests {
         assert_eq!(visible_apps(), ["gamma"]);
 
         controller.open_editor(Some("gamma".into()));
-        bridge.set_group("Child".into());
-        bridge.invoke_group_edited("Child".into());
-        let ids = bridge.get_parent_ids().iter().collect::<Vec<_>>();
-        assert_eq!(ids, ["", "work", "outside"]);
-        bridge.set_parent_index(2);
-        bridge.set_parent_changed(true);
+        let child = bridge
+            .get_group_ids()
+            .iter()
+            .position(|id| id == "child")
+            .unwrap();
+        bridge.set_group_index(child as i32);
         bridge.set_app_description("First line.\nSecond line.".into());
         bridge.set_action_description("Build documentation.".into());
         bridge.invoke_save();
@@ -1785,10 +1693,47 @@ mod tests {
             saved_app.action("build").unwrap().description.as_deref(),
             Some("Build documentation.")
         );
+        controller.bind_groups();
+        render(&ui);
+        click(&ui, 186.0, 668.0);
+        assert_eq!(ui.get_page(), "groups");
+        let groups_ui = ui.global::<crate::GroupBridge>();
+        let child = groups_ui
+            .get_group_ids()
+            .iter()
+            .position(|id| id == "child")
+            .unwrap();
+        groups_ui.invoke_select(child as i32);
+        assert_eq!(
+            groups_ui.get_parent_ids().iter().collect::<Vec<_>>(),
+            ["", "work", "outside"]
+        );
+        groups_ui.set_parent_index(2);
+        groups_ui.set_name("Renamed child".into());
+        groups_ui.invoke_save();
+        assert_eq!(groups_ui.get_error(), "");
         let groups = controller.store.load_groups();
+        assert_eq!(groups.groups[1].name, "Renamed child");
         assert_eq!(groups.groups[1].parent_id.as_deref(), Some("outside"));
         assert_eq!(groups.groups[2].parent_id.as_deref(), Some("child"));
+        assert_eq!(controller.app("gamma").unwrap().group, "child");
+        groups_ui.invoke_remove();
+        assert_eq!(groups_ui.get_error(), "");
+        assert_eq!(controller.app("gamma").unwrap().group, "outside");
         assert_eq!(controller.app("alpha").unwrap().group, "nested");
+        assert_eq!(
+            controller.store.load_groups().groups[1]
+                .parent_id
+                .as_deref(),
+            Some("outside")
+        );
+        assert!(
+            !controller
+                .store
+                .load_window_state()
+                .collapsed_groups
+                .contains("child")
+        );
 
         controller.bind_settings();
         controller.open_settings();
@@ -1866,25 +1811,6 @@ mod tests {
         ] {
             assert_eq!(when_running_of(when_running_index(rule)), rule);
         }
-    }
-
-    #[test]
-    fn groups_are_matched_or_created() {
-        let mut groups = Groups {
-            groups: vec![Group {
-                id: "work".into(),
-                name: "Work".into(),
-                parent_id: None,
-            }],
-        };
-        assert_eq!(resolve_group(&mut groups, ""), (String::new(), false));
-        assert_eq!(resolve_group(&mut groups, "work"), ("work".into(), false));
-        assert_eq!(resolve_group(&mut groups, "WORK"), ("work".into(), false));
-        assert_eq!(
-            resolve_group(&mut groups, "Side Projects"),
-            ("side-projects".into(), true)
-        );
-        assert_eq!(groups.groups.len(), 2);
     }
 
     #[test]

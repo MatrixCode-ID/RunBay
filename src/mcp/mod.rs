@@ -70,10 +70,9 @@ impl Bridge {
             .or_else(|_| spawn(base))
             .context("cannot start RunBay")?;
         while Instant::now() < deadline {
-            if let Some(pipe) = pipe::connect(
-                &self.options.pipe_name,
-                pipe::remaining_ms(deadline).min(500),
-            )? {
+            if let Some(pipe) =
+                pipe::connect(&self.options.pipe_name, pipe::remaining_ms(deadline))?
+            {
                 return Ok(pipe);
             }
             std::thread::sleep(
@@ -135,7 +134,9 @@ fn open_stream(
     if resume {
         std::thread::sleep(Duration::from_millis(250));
     }
-    let mut file = match pipe::connect(&bridge.options.pipe_name, 200)? {
+    // A bound pipe can be busy while the host is still starting. Give it the
+    // same deadline as launching a host and replaying initialization.
+    let mut file = match pipe::connect(&bridge.options.pipe_name, pipe::remaining_ms(deadline))? {
         Some(file) => file,
         None => bridge.start_gui(deadline)?,
     };

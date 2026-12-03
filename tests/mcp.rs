@@ -996,6 +996,41 @@ fn action_tree_tools_keep_hidden_actions_runnable() {
 }
 
 #[test]
+fn initialize_waits_for_a_busy_starting_host() {
+    use runbay::ipc::{
+        pipe::{PipeServer, connect, pipe_name},
+        read_hello,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path()).unwrap();
+    let name = pipe_name(Some(&data)).unwrap();
+    let listener = PipeServer::bind(&name).unwrap();
+    // Occupy the first instance, as the headless readiness probe can do.
+    let probe = connect(&name, 0).unwrap().unwrap();
+    let mut client = Client::start(&data);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(800));
+        listener.serve(|file| {
+            let mut reader = BufReader::new(file);
+            if read_hello(&mut reader).unwrap().is_none() {
+                return;
+            }
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let init: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(init["method"], "initialize");
+            let response = json!({"jsonrpc":"2.0","id":init["id"],"result":{
+                "protocolVersion":"2025-06-18","serverInfo":{"name":"RunBay"}
+            }});
+            writeln!(reader.get_mut(), "{response}").unwrap();
+        });
+    });
+    client.initialize("Startup Agent");
+    drop(probe);
+}
+
+#[test]
 fn single_use_run_removes_definition_and_keeps_named_history() {
     let dir = tempfile::tempdir().unwrap();
     let data = std::path::absolute(dir.path().join("data")).unwrap();

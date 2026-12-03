@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use super::atomic::{read_json, write_atomic, write_json};
 use super::history::History;
 use super::ids::{is_slug, unique_slug};
-use super::model::{ActionKind, AppDef, DataLocation, Groups, Settings, WindowState};
+use super::model::{ActionKind, AppDef, DataLocation, Group, Groups, Settings, WindowState};
 
 /// An app folder as loaded from disk: either a valid definition or an error message.
 #[derive(Debug, Clone)]
@@ -195,6 +195,110 @@ impl Store {
     pub fn save_groups(&self, groups: &Groups) -> Result<()> {
         groups.validate_parents().map_err(anyhow::Error::msg)?;
         write_json(&self.meta_dir().join("groups.json"), groups)
+    }
+
+    /// Creates a group or updates its name and parent while preserving its ID.
+    pub(crate) fn save_group(&self, id: Option<&str>, name: &str, parent: &str) -> Result<String> {
+        let _mutation = self.app_mutation();
+        let mut groups = self.load_groups();
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("Enter a group name.");
+        }
+        let folded = name.to_lowercase();
+        if groups.groups.iter().any(|group| {
+            Some(group.id.as_str()) != id && group.name.trim().to_lowercase() == folded
+        }) {
+            bail!("A group already uses this name.");
+        }
+        let parent_id = (!parent.is_empty()).then(|| parent.to_owned());
+        let id = if let Some(id) = id {
+            let group = groups
+                .groups
+                .iter_mut()
+                .find(|group| group.id == id)
+                .context("This group no longer exists.")?;
+            group.name = name.to_owned();
+            group.parent_id = parent_id;
+            id.to_owned()
+        } else {
+            let apps = self.load_apps();
+            let id = unique_slug(name, |id| {
+                groups.groups.iter().any(|group| group.id == id)
+                    || apps
+                        .iter()
+                        .any(|app| matches!(app, LoadedApp::Ok(app) if app.group == id))
+            });
+            groups.groups.push(Group {
+                id: id.clone(),
+                name: name.to_owned(),
+                parent_id,
+            });
+            id
+        };
+        self.save_groups(&groups)?;
+        Ok(id)
+    }
+
+    /// Removes one group and promotes its direct apps and child groups to its parent.
+    pub(crate) fn remove_group(&self, id: &str) -> Result<()> {
+        let _mutation = self.app_mutation();
+        let mut groups = self.load_groups();
+        let parent = groups
+            .preorder()
+            .into_iter()
+            .find(|node| node.group.id == id)
+            .context("This group no longer exists.")?
+            .parent
+            .map(str::to_owned);
+        groups.groups.retain(|group| group.id != id);
+        for group in &mut groups.groups {
+            if group.parent_id.as_deref() == Some(id) {
+                group.parent_id.clone_from(&parent);
+            }
+        }
+        groups.validate_parents().map_err(anyhow::Error::msg)?;
+
+        let destination = parent.as_deref().unwrap_or_default();
+        let mut existing = Vec::new();
+        let mut moved = Vec::new();
+        for loaded in self.load_apps() {
+            if let LoadedApp::Ok(app) = loaded {
+                if app.group == id {
+                    moved.push(app);
+                } else if app.group == destination {
+                    existing.push(app);
+                }
+            }
+        }
+        // Write the app assignments first so interrupted writes still refer to valid groups.
+        let mut written = Vec::new();
+        let result = (|| -> Result<()> {
+            if !moved.is_empty() {
+                for (index, before) in existing.into_iter().chain(moved).enumerate() {
+                    let order = i32::try_from((index + 1) * 10)?;
+                    if before.group != destination || before.order != order {
+                        let mut app = before.clone();
+                        app.group = destination.to_owned();
+                        app.order = order;
+                        self.save_app(&app)?;
+                        written.push(before);
+                    }
+                }
+            }
+            self.save_groups(&groups)
+        })();
+        if result.is_err() {
+            for app in written.into_iter().rev() {
+                if let Err(error) = self.save_app(&app) {
+                    log::warn!(
+                        "cannot restore the group or order of app {}: {error:#}",
+                        app.id
+                    );
+                }
+            }
+        }
+        result
     }
 
     fn load_meta<T: serde::de::DeserializeOwned + Default>(&self, name: &str) -> T {
@@ -483,6 +587,55 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managing_groups_preserves_ids_and_promotes_contents_in_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path()).unwrap();
+        let parent = store.save_group(None, "Projects", "").unwrap();
+        let child = store.save_group(None, "Child", &parent).unwrap();
+        let leaf = store.save_group(None, "Leaf", &child).unwrap();
+        assert!(store.save_group(None, " projects ", "").is_err());
+        assert!(store.save_group(Some(&child), "Child", &leaf).is_err());
+        assert_eq!(
+            store.save_group(Some(&child), "Renamed", &parent).unwrap(),
+            child
+        );
+
+        let settings = Settings::default();
+        for (id, group, order) in [
+            ("existing", parent.as_str(), 20),
+            ("later", child.as_str(), 50),
+            ("earlier", child.as_str(), 10),
+            ("nested", leaf.as_str(), 30),
+        ] {
+            let mut app = AppDef::new(id, id, &settings);
+            app.group = group.into();
+            app.order = order;
+            store.save_app(&app).unwrap();
+        }
+
+        store.remove_group(&child).unwrap();
+        let groups = store.load_groups();
+        assert_eq!(groups.groups.len(), 2);
+        assert_eq!(groups.groups[1].parent_id.as_deref(), Some(parent.as_str()));
+        let app_ids_in = |group: &str| {
+            store
+                .load_apps()
+                .into_iter()
+                .filter_map(|loaded| match loaded {
+                    LoadedApp::Ok(app) if app.group == group => Some(app.id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(app_ids_in(&parent), ["existing", "earlier", "later"]);
+        assert_eq!(app_ids_in(&leaf), ["nested"]);
+        store.remove_group(&parent).unwrap();
+        assert_eq!(store.load_groups().groups[0].parent_id, None);
+        assert_eq!(app_ids_in(""), ["existing", "earlier", "later"]);
+        assert_eq!(app_ids_in(&leaf), ["nested"]);
+    }
 
     #[test]
     fn create_load_and_delete() {
