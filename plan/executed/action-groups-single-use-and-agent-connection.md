@@ -2,7 +2,7 @@
 
 - **Date:** 2026-10-25
 - **Updated:** 2026-12-03 — selected as the focus plan and expanded to include four reported issues (§8).
-- **Status:** Parts A and B verified, including the four reported issues. Part C is in execution.
+- **Status:** Executed and verified on 2026-12-03.
 - **Ideas:** [mcp-always-connected](../../doc/ideas/mcp-always-connected.md),
   [action-groups](../../doc/ideas/action-groups.md),
   [single-use-actions](../../doc/ideas/single-use-actions.md)
@@ -186,6 +186,27 @@ consistently with the plan and record them in the execution report (§7).
   Runner tests cover the three child process policies, script exit codes,
   Stop and process ownership, and the persistent Custom lamp. Both regular
   Custom and persistent Custom status clear after the run stops.
+
+### Part C — single-use actions and final verification (2026-12-03)
+
+- Implemented `run_once`, launch confirmation with the script, automatic
+  definition and script cleanup, and the independent named history pool.
+  The editor saves **Delete after its run** immediately so an in-progress
+  action can be kept. App mutations and same-app starts are serialized so a
+  rejected concurrent start cleans up its own temporary action.
+- Final format, verbose Clippy and test suite passed in
+  `20261203-105717-check-1a71` with 122 tests. The suite includes concurrent
+  starts, confirmation denial, action ID reuse, startup cleanup, retaining
+  logs for a kept action, and visibility summaries for nested empty folders.
+- Offscreen GUI run `20261203-105634-gui-check-0eab` passed five integration
+  tests. The More spinner was inspected in Full, Compact, and Icon snapshots.
+  Interaction checks cover the filter threshold and typing, editor eyes and
+  keyboard navigation, root separators, and the hidden-run output shortcut.
+- The local Windows x64 build passed in `20261203-105806-verify-build-4acd`.
+  The Build Windows x64 for verification action uses the development build.
+  All changes were committed locally on `work-bench`.
+- Updated the specification, the release note candidate, and the shared
+  `CLAUDE.md` action bar and More rules. The manual client checks are in §6.
 
 ### Part A — implementation snapshot committed, checks passed, final review pending (2026-10-27)
 

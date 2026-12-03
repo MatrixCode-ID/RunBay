@@ -352,7 +352,7 @@ impl Controller {
                         format!(
                             "{} · {}",
                             self.app_name_of_record(&r).unwrap_or_default(),
-                            r.action_id
+                            r.action_name.as_deref().unwrap_or(&r.action_id)
                         ),
                         r.status.as_str().to_string(),
                         r.agent.clone().unwrap_or_default(),

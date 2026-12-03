@@ -526,6 +526,7 @@ export component TextField inherits Rectangle {
     in property <InputType> input-type <=> input.input-type;
     in property <bool> enabled: true;
     callback edited(string);
+    public function focus-input() { input.focus(); }
     height: 48px;
     min-width: 64px;
     horizontal-stretch: 1;
@@ -592,6 +593,10 @@ export component TextField inherits Rectangle {
             }
         }
         field-viewport := Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
             clip: true;
             input := TextInput {
                 property <length> scroll-x;
@@ -1569,7 +1574,7 @@ export component ActionTree inherits Rectangle {
                     Rectangle {
                         width: 20px;
                         Image {
-                            source: folder ? (row.expanded ? Icons.folder-open : Icons.folder)
+                            source: row.action.single-use ? Icons.auto-delete : folder ? (row.expanded ? Icons.folder-open : Icons.folder)
                                 : row.action.has-image ? row.action.image : Icons.action-icon(row.action.icon-name);
                             width: 20px;
                             height: 20px;
@@ -1617,6 +1622,7 @@ export component ActionTree inherits Rectangle {
                         width: 28px;
                         SymbolButton {
                             size: 28px;
+                            enabled: !row.action.single-use;
                             y: (parent.height - self.height) / 2;
                             icon: row.eye == "hidden" ? Icons.visibility-off : Icons.visibility;
                             icon-size: 18px;
@@ -1713,7 +1719,7 @@ export component ActionTree inherits Rectangle {
                             return accept;
                         }
                         if event.text == Key.Space && root.editor && !separator {
-                            root.eye-toggled(row.key);
+                            if !row.action.single-use { root.eye-toggled(row.key); }
                             return accept;
                         }
                         if event.text == Key.Return {
@@ -1768,7 +1774,33 @@ export component HiddenRunChip inherits Rectangle {
         }
     }
     TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    Tooltip { TooltipContent { text: app.hidden-tooltip; } }
+    Tooltip {
+        Rectangle {
+            border-radius: Theme.corner-medium;
+            background: Theme.inverse-surface;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+                for run in app.hidden-runs: HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    Image {
+                        source: run.single-use ? Icons.auto-delete : Icons.visibility-off;
+                        colorize: Theme.inverse-on-surface;
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Text {
+                        text: run.title + (run.agent == "" ? "" : " · " + run.agent);
+                        color: Theme.inverse-on-surface;
+                        vertical-alignment: center;
+                        font-size: Theme.body-small;
+                    }
+                }
+            }
+        }
+    }
 }
 
 // The icon bar contains only visible root actions and separators.
@@ -1834,6 +1866,7 @@ export component ActionBar inherits Rectangle {
         y: root.open-above ? -self.height : root.height;
         width: 300px;
         height: root.menu-height;
+        close-policy: close-on-click-outside;
         Rectangle {
             x: 0px;
             y: 0px;
@@ -1844,14 +1877,25 @@ export component ActionBar inherits Rectangle {
             drop-shadow-blur: 8px;
             drop-shadow-offset-y: 2px;
             drop-shadow-color: #00000040;
-            if root.app.visible-entries > 15: TextField {
+            filter-field := TextField {
                 x: 4px;
                 y: 4px;
                 width: parent.width - 8px;
+                visible: root.app.visible-entries > 15;
+                enabled: self.visible;
                 text <=> tree.search;
                 placeholder-text: "Filter actions";
                 height: 36px;
                 edited(text) => { ActionTreeBridge.filter(root.app.id, text); }
+            }
+            Timer {
+                private property <bool> focused;
+                interval: 1ms;
+                running: filter-field.visible && !self.focused;
+                triggered => {
+                    self.focused = true;
+                    filter-field.focus-input();
+                }
             }
             tree := ActionTree {
                 in-out property <string> search;

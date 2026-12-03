@@ -427,17 +427,7 @@ impl Controller {
             return;
         };
         apps.insert(index + usize::from(after), moved);
-        for (index, app) in apps.iter_mut().enumerate() {
-            let order = (index as i32 + 1) * 10;
-            if app.order != order {
-                app.order = order;
-                if let Err(e) = self.store.save_app(app) {
-                    self.snackbar(format!("{e:#}"));
-                    break;
-                }
-            }
-        }
-        self.reload_apps();
+        self.persist_group_order(&apps);
     }
 
     /// Moves an app up (`-1`) or down (`1`) within its group.
@@ -462,12 +452,21 @@ impl Controller {
             return;
         }
         same.swap(pos, target as usize);
-        for (i, a) in same.iter_mut().enumerate() {
-            let order = (i as i32 + 1) * 10;
-            if a.order != order {
-                a.order = order;
-                if let Err(e) = self.store.save_app(a) {
-                    self.snackbar(format!("{e:#}"));
+        self.persist_group_order(&same);
+    }
+
+    fn persist_group_order(&self, apps: &[crate::data::AppDef]) {
+        let _mutation = self.store.app_mutation();
+        for (index, entry) in apps.iter().enumerate() {
+            let LoadedApp::Ok(mut app) = self.store.load_app(&entry.id) else {
+                continue;
+            };
+            let order = (index as i32 + 1) * 10;
+            if app.order != order {
+                app.order = order;
+                if let Err(error) = self.store.save_app(&app) {
+                    self.snackbar(format!("{error:#}"));
+                    break;
                 }
             }
         }

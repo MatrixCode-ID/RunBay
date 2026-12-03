@@ -21,7 +21,11 @@ approved a per-action option for persistent Custom actions to show the same
 steady running indicator as the standard Run action. Regular Custom actions
 keep the busy spinner.
 
+2026-12-03 verification: the runner regression in RunBay
+`20261203-090804-check-1bc0` checks both Custom indicator choices while the
+run is active and after it stops.
+
 ## Plan
 
 2026-12-03: The user added this issue to the
-[focus plan](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).
+[focus plan](../../plan/executed/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).

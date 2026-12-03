@@ -124,6 +124,12 @@ pub fn describe(host: &Host, tool: &str, args: &Value) -> String {
     };
     match tool {
         "run_action" => format!("Run \"{}\" of {}", action(), app()),
+        "run_once" => format!(
+            "Run a single-use action \"{}\" in {}\n\n{}",
+            opt_str(args, "name").unwrap_or_default(),
+            app(),
+            opt_str(args, "script").unwrap_or_default()
+        ),
         "wait_run" => format!("Wait for {}", run()),
         "stop_run" => format!("Stop {}", run()),
         "create_app" => format!(
@@ -149,6 +155,16 @@ pub fn execute(
     args: &Value,
     progress: &mut dyn FnMut(u64, Vec<String>),
 ) -> Result<Value> {
+    let _mutation = matches!(
+        tool,
+        "create_app"
+            | "update_app"
+            | "set_app_icon"
+            | "set_action_icon"
+            | "set_action"
+            | "delete_action"
+    )
+    .then(|| host.store.app_mutation());
     match tool {
         "help" => crate::mcp::help::get(opt_str(args, "topic")),
         "list_apps" => list_apps(host),
@@ -162,6 +178,7 @@ pub fn execute(
         "read_output" => read_output(host, args),
         "get_settings" => Ok(serde_json::to_value(&*host.settings.read().unwrap())?),
         "run_action" => run_action(host, agent, args, progress),
+        "run_once" => run_once(host, agent, args, progress),
         "wait_run" => {
             let id = arg_str(args, "run_id")?;
             let run = host
@@ -232,6 +249,7 @@ fn list_apps(host: &Host) -> Result<Value> {
                     "has_script": a.script.is_some(),
                     "path": a.position.path,
                     "visible": a.position.visible,
+                    "singleUse": a.single_use,
                 })).collect::<Vec<_>>(),
             }),
             LoadedApp::Errored { id, error } => json!({ "id": id, "error": error }),
@@ -265,6 +283,8 @@ fn info_record(info: &RunInfo) -> RunRecord {
     RunRecord {
         run_id: info.run_id.clone(),
         action_id: info.action_id.clone(),
+        action_name: Some(info.action_name.clone()),
+        single_use: info.single_use,
         start: info.start,
         end: info.end,
         exit_code: info.exit_code,
@@ -314,6 +334,8 @@ fn record_json(host: &Host, app_id: &str, r: &RunRecord) -> Value {
         "run_id": r.run_id,
         "app_id": app_id,
         "action_id": r.action_id,
+        "actionName": r.action_name,
+        "singleUse": r.single_use,
         "status": r.status,
         "exit_code": r.exit_code,
         "start": r.start,
@@ -355,7 +377,10 @@ pub(crate) fn all_runs(host: &Host, app_filter: Option<&str>) -> Vec<(RunRecord,
         }
         match runs.iter_mut().find(|(r, _)| r.run_id == info.run_id) {
             Some(existing) => existing.0 = record,
-            None => runs.push((record, info.app_id.clone())),
+            None if !record.single_use || record.status == RunStatus::Running => {
+                runs.push((record, info.app_id.clone()))
+            }
+            None => {}
         }
     }
     runs
@@ -504,6 +529,17 @@ fn run_action(
     args: &Value,
     progress: &mut dyn FnMut(u64, Vec<String>),
 ) -> Result<Value> {
+    let run = start_action(host, agent, args, arg_str(args, "action_id")?, false)?;
+    Ok(run_response(&run, args, progress))
+}
+
+fn start_action(
+    host: &Host,
+    agent: &str,
+    args: &Value,
+    action_id: &str,
+    single_use: bool,
+) -> Result<Run> {
     let decision = match opt_str(args, "if_running") {
         None => None,
         Some("restart") => Some(WhenRunning::Restart),
@@ -512,11 +548,12 @@ fn run_action(
     };
     let request = RunRequest {
         app_id: arg_str(args, "app_id")?.to_string(),
-        action_id: arg_str(args, "action_id")?.to_string(),
+        action_id: action_id.to_string(),
         source: Source::Mcp,
         agent: Some(agent.to_string()),
         decision,
         override_rule: false,
+        single_use,
     };
     let active_list = |active: &[RunInfo]| {
         active
@@ -525,8 +562,8 @@ fn run_action(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let run = match host.manager.start(request)? {
-        StartOutcome::Started(run) => run,
+    match host.manager.start(request)? {
+        StartOutcome::Started(run) => Ok(run),
         StartOutcome::NeedsDecision { active } => bail!(
             "app is running: {}. Pass if_running \"restart\" or \"parallel\".",
             active_list(&active)
@@ -535,14 +572,79 @@ fn run_action(
             "app is running and this action rejects starting while it runs: {}",
             active_list(&active)
         ),
-    };
+    }
+}
+
+fn run_response(run: &Run, args: &Value, progress: &mut dyn FnMut(u64, Vec<String>)) -> Value {
     if opt_bool(args, "wait").unwrap_or(false) {
         let timeout = opt_u64(args, "timeout_seconds").unwrap_or(DEFAULT_TIMEOUT);
         let tail = opt_u64(args, "tail").map_or(DEFAULT_TAIL, |t| t as usize);
-        Ok(wait(&run, timeout, tail, progress))
+        wait(run, timeout, tail, progress)
     } else {
-        Ok(json!({ "run_id": run.id(), "status": "running" }))
+        json!({ "run_id": run.id(), "status": "running" })
     }
+}
+
+fn run_once(
+    host: &Host,
+    agent: &str,
+    args: &Value,
+    progress: &mut dyn FnMut(u64, Vec<String>),
+) -> Result<Value> {
+    let app_id = arg_str(args, "app_id")?;
+    let name = arg_str(args, "name")?.trim();
+    let script = arg_str(args, "script")?;
+    if name.is_empty() || script.trim().is_empty() {
+        bail!("run_once requires a name and a nonempty PowerShell script");
+    }
+    let (action_id, app_name) = {
+        let _mutation = host.store.app_mutation();
+        let mut app = load_app(host, app_id)?;
+        let settings = host.settings.read().unwrap().clone();
+        let action_id = ids::unique_slug(name, |id| app.action(id).is_some());
+        let action = ActionDef {
+            id: action_id.clone(),
+            name: name.into(),
+            position: ActionPosition {
+                index: Some(app.actions.next_index("/")),
+                visible: false,
+                ..ActionPosition::default()
+            },
+            single_use: true,
+            working_directory: opt_str(args, "working_directory")
+                .map(str::trim)
+                .filter(|dir| !dir.is_empty())
+                .map(str::to_owned),
+            env: opt_env(args, "env")?.unwrap_or_default(),
+            ..ActionDef::new(ActionKind::Custom, &settings)
+        };
+        app.actions.items.push(action);
+        host.store.write_script(&mut app, &action_id, script)?;
+        if let Err(error) = host.store.save_app(&app) {
+            if let Some(path) = host.store.script_path(&app, &action_id) {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error);
+        }
+        (action_id, app.name)
+    };
+    let run = match start_action(host, agent, args, &action_id, true) {
+        Ok(run) => run,
+        Err(error) => {
+            let _mutation = host.store.app_mutation();
+            if let Ok(mut app) = load_app(host, app_id)
+                && let Err(cleanup) = host.store.remove_single_use(&mut app, Some(&action_id))
+            {
+                log::warn!("cannot remove temporary action after a rejected start: {cleanup:#}");
+            }
+            return Err(error);
+        }
+    };
+    host.announce(
+        agent,
+        format!("{agent} ran a single-use action in {app_name}"),
+    );
+    Ok(run_response(&run, args, progress))
 }
 
 fn create_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
@@ -613,6 +715,8 @@ fn update_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
 
 fn delete_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     let id = arg_str(args, "app_id")?;
+    let gate = host.manager.start_gate(id);
+    let _start = gate.lock().unwrap();
     let name = app_name(host, id);
     if !host.store.app_dir(id).exists() {
         bail!("there is no app \"{id}\"");
@@ -621,6 +725,7 @@ fn delete_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
         run.stop();
         run.wait(Duration::from_secs(10));
     }
+    let _mutation = host.store.app_mutation();
     let trash = host.store.trash_app(id)?;
     host.changed(
         agent,
@@ -657,11 +762,13 @@ fn set_action_icon(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     let app_id = arg_str(args, "app_id")?;
     let action_id = arg_str(args, "action_id")?;
     let mut app = load_app(host, app_id)?;
-    let action_name = app
+    let action = app
         .action(action_id)
-        .with_context(|| format!("{} has no action \"{action_id}\"", app.name))?
-        .name
-        .clone();
+        .with_context(|| format!("{} has no action \"{action_id}\"", app.name))?;
+    if action.single_use {
+        bail!("single-use actions cannot have an image icon");
+    }
+    let action_name = action.name.clone();
     let before = host.snapshot(app_id)?;
     match opt_str(args, "path").filter(|p| !p.trim().is_empty()) {
         Some(path) => {
@@ -686,6 +793,9 @@ fn set_action_icon(host: &Host, agent: &str, args: &Value) -> Result<Value> {
 }
 
 fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+    if args.get("singleUse").is_some() || args.get("single_use").is_some() {
+        bail!("use run_once to create and start a single-use action");
+    }
     let app_id = arg_str(args, "app_id")?;
     let mut app = load_app(host, app_id)?;
     let before = host.snapshot(app_id)?;
@@ -815,6 +925,13 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
         });
         id
     };
+    if app
+        .action(&action_id)
+        .is_some_and(|action| action.single_use)
+        && (visible == Some(true) || path.is_some_and(|path| path != "/"))
+    {
+        bail!("a single-use action stays hidden at the root until it is kept in the editor");
+    }
     let mut changed = Vec::new();
     let key = EntryKey::Action(action_id.clone());
     let old_position = &app.action(&action_id).unwrap().position;
@@ -896,7 +1013,7 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     host.store.save_app(&app)?;
     if changed.contains(&"retention") {
         // A smaller retention shrinks the history right away.
-        let _ = host.store.history(&app.id).apply_retention(&app);
+        let _ = host.manager.apply_history_retention(&app);
     }
     let action = app.action(&action_id).expect("the action exists");
     let what = if exists {
@@ -937,6 +1054,11 @@ fn delete_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
         .with_context(|| format!("{} has no such action tree entry", app.name))?;
     let label = app.actions.name(&key);
     let removed = app.actions.remove(&key);
+    if removed.iter().any(|action| action.single_use) {
+        bail!(
+            "stop the single-use run to remove its action, or keep the action in the editor first"
+        );
+    }
     if host.manager.active_for_app(app_id).iter().any(|run| {
         let info = run.info();
         removed.iter().any(|action| {
@@ -1014,6 +1136,12 @@ fn update_settings(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     }
     if let Some(v) = parse::<WhenRunning>(args, "default_when_running")? {
         s.default_when_running = v;
+    }
+    if let Some(limit) = parse::<u32>(args, "single_use_history")? {
+        if !(1..=1000).contains(&limit) {
+            bail!("single_use_history must be between 1 and 1000");
+        }
+        s.single_use_history = limit;
     }
     if let Some(v) = opt_bool(args, "auto_update") {
         s.auto_update = v;

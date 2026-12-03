@@ -32,6 +32,11 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
         &["run_action", "wait_run", "stop_run"],
     ),
     (
+        "single-use",
+        "Use run_once when an agent needs one immediate PowerShell run. Use set_action followed by run_action for reusable actions. run_once requires app_id, name, and script. working_directory and env override the app. wait defaults to false; timeout_seconds defaults to 600 and tail to 200. The default action conflict rule applies; use if_running for the Ask rule. In Ask first, the confirmation shows the script and covers creation and launch. The hidden action and script are deleted once the run ends. In the editor, turn off Delete after its run to keep it as a hidden custom action. Read the record by run_id with get_run or read_output. Each app keeps 50 single-use runs by default, independent of ordinary action retention; change this in Action defaults.",
+        &["run_once", "get_run", "read_output", "list_runs"],
+    ),
+    (
         "output",
         "Read live or completed output with read_output. Without a range, the last 200 lines are returned. Use tail, or offset with limit. With a progress token, waiting calls also emit new output lines as progress notifications.",
         &["read_output", "wait_run", "get_run"],
@@ -58,6 +63,9 @@ fn example(name: &str) -> Value {
         "help" => json!({"topic":"running"}),
         "get_app" | "delete_app" => json!({"app_id":"my-app"}),
         "run_action" => json!({"app_id":"my-app","action_id":"build","wait":true}),
+        "run_once" => {
+            json!({"app_id":"my-app","name":"Check once","script":"Write-Output 'Checking once'","wait":true})
+        }
         "get_run" | "stop_run" => json!({"run_id":"20261027-101530-build-a3f1"}),
         "wait_run" => json!({"run_id":"20261027-101530-build-a3f1","timeout_seconds":60}),
         "read_output" => json!({"run_id":"20261027-101530-build-a3f1","tail":50}),
@@ -81,17 +89,23 @@ fn example(name: &str) -> Value {
 fn result_shape(name: &str) -> &'static str {
     match name {
         "help" => "Overview, feature guide, or tool reference with examples.",
-        "list_apps" => "{apps: [{id, name, group, order, last_status, actions}]}",
-        "get_app" => "Full app definition and scripts keyed by action id.",
+        "list_apps" => {
+            "{apps: [{id, name, group, order, last_status, actions}]}; actions include path, visible, and singleUse."
+        }
+        "get_app" => {
+            "Full app definition with typed action entries and scripts keyed by action id."
+        }
         "list_runs" => "{runs: [run summaries]}, newest first.",
         "get_run" => {
-            "Run summary: run_id, app_id, action_id, status, exit_code, start, end, source, agent, log."
+            "Run summary: run_id, app_id, action_id, actionName, singleUse, status, exit_code, start, end, source, agent, log_path."
         }
         "read_output" => "Output lines and paging information.",
-        "run_action" | "wait_run" => {
+        "run_action" | "run_once" | "wait_run" => {
             "Run id and status; a waited result includes exit_code, duration, tail, and timeout state."
         }
-        "stop_run" => "The run id and stopped status.",
+        "stop_run" => {
+            "Run id, action id, status, exit code, duration, completion flag, and log path."
+        }
         "get_settings" | "update_settings" => {
             "Settings after reading or applying the supplied fields."
         }
@@ -132,6 +146,13 @@ pub(crate) fn get(topic: Option<&str>) -> Result<Value> {
                 json!({"name":"set_action","arguments":{"app_id":"my-app","action_id":"check","name":"Check","path":"/Checks","script":"Write-Output 'Checking'"}}),
                 json!({"name":"set_action","arguments":{"app_id":"my-app","type":"folder","path":"/Checks","new_path":"/Tests"}}),
             ]
+        } else if *name == "single-use" {
+            vec![
+                example("run_once"),
+                json!({"name":"get_run","arguments":{"run_id":"20261027-101530-check-once-a3f1"}}),
+                json!({"name":"read_output","arguments":{"run_id":"20261027-101530-check-once-a3f1","tail":50}}),
+                example("list_runs"),
+            ]
         } else {
             tools.iter().map(|n| example(n)).collect()
         };
@@ -147,32 +168,75 @@ pub(crate) fn get(topic: Option<&str>) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_schema(schema: &Value, input: &Value) {
+        let matches_type = |kind: &str| match kind {
+            "object" => input.is_object(),
+            "string" => input.is_string(),
+            "integer" => input.is_i64() || input.is_u64(),
+            "boolean" => input.is_boolean(),
+            "null" => input.is_null(),
+            other => panic!("unhandled schema type {other}"),
+        };
+        if let Some(kind) = schema["type"].as_str() {
+            assert!(matches_type(kind), "{schema}: {input}");
+        } else if let Some(kinds) = schema["type"].as_array() {
+            assert!(
+                kinds
+                    .iter()
+                    .any(|kind| matches_type(kind.as_str().unwrap())),
+                "{schema}: {input}"
+            );
+        }
+        if let Some(values) = schema["enum"].as_array() {
+            assert!(values.contains(input), "{schema}: {input}");
+        }
+        if let Some(minimum) = schema["minimum"].as_f64() {
+            assert!(input.as_f64().unwrap() >= minimum, "{schema}: {input}");
+        }
+        if let Some(maximum) = schema["maximum"].as_f64() {
+            assert!(input.as_f64().unwrap() <= maximum, "{schema}: {input}");
+        }
+        if let Some(required) = schema["required"].as_array() {
+            for key in required {
+                assert!(
+                    input.get(key.as_str().unwrap()).is_some(),
+                    "{schema}: {input}"
+                );
+            }
+        }
+        if let Some(object) = input.as_object() {
+            for (key, value) in object {
+                let property = schema["properties"]
+                    .get(key)
+                    .or_else(|| schema.get("additionalProperties"))
+                    .unwrap_or_else(|| panic!("unknown example field {key}"));
+                check_schema(property, value);
+            }
+        }
+    }
+
+    fn check_examples(examples: &Value) {
+        for example in examples.as_array().unwrap() {
+            let tool = catalog::find(example["name"].as_str().unwrap()).unwrap();
+            check_schema(&(tool.schema)(), &example["arguments"]);
+        }
+    }
+
     #[test]
     fn reference_and_examples_cover_catalog() {
         for tool in catalog::TOOLS {
             let help = get(Some(tool.name)).unwrap();
             assert_eq!(help["arguments"], (tool.schema)());
-            let args = &help["examples"][0]["arguments"];
-            for required in (tool.schema)()["required"].as_array().unwrap() {
-                assert!(
-                    args.get(required.as_str().unwrap()).is_some(),
-                    "{}: {required}",
-                    tool.name
-                );
-            }
-            for (name, value) in args.as_object().unwrap() {
-                let schema = (tool.schema)();
-                let prop = &schema["properties"][name];
-                assert!(!prop.is_null(), "{}: {name}", tool.name);
-                if let Some(values) = prop["enum"].as_array() {
-                    assert!(values.contains(value));
-                }
-            }
+            check_examples(&help["examples"]);
         }
         for (topic, _, _) in TOPICS {
-            assert!(get(Some(topic)).is_ok());
+            check_examples(&get(Some(topic)).unwrap()["examples"]);
         }
         let overview = get(None).unwrap();
+        for workflow in overview["workflows"].as_array().unwrap() {
+            check_examples(workflow);
+        }
         assert_eq!(
             overview["workflows"][1][1]["arguments"]["action_id"],
             overview["workflows"][1][2]["arguments"]["action_id"]

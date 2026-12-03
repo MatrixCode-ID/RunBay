@@ -62,7 +62,7 @@ impl AgentUi for UiAgent {
         });
     }
 
-    fn changed(&self, _agent: &str, description: String, undo: Undo) {
+    fn changed(&self, _agent: &str, description: String, undo: Option<Undo>) {
         let _ = slint::invoke_from_event_loop(move || {
             with_controller(|c| c.agent_changed(description, undo))
         });
@@ -87,7 +87,7 @@ impl AgentUi for HeadlessAgent {
         log::info!("headless: connected agents: {agents:?}");
     }
 
-    fn changed(&self, _agent: &str, description: String, _undo: Undo) {
+    fn changed(&self, _agent: &str, description: String, _undo: Option<Undo>) {
         log::info!("headless: {description}");
     }
 }
@@ -146,12 +146,13 @@ impl Controller {
         self.end_full_for_dialog();
     }
 
-    pub(super) fn agent_changed(&self, description: String, undo: Undo) {
+    pub(super) fn agent_changed(&self, description: String, undo: Option<Undo>) {
         self.after_agent_change();
         self.snackbar_for(description, Duration::from_secs(8));
-        self.state.borrow_mut().undo = Some(undo);
-        self.ui().set_snackbar_undo(true);
-        self.each_mini(|g| g.set_snackbar_undo(true));
+        let can_undo = undo.is_some();
+        self.state.borrow_mut().undo = undo;
+        self.ui().set_snackbar_undo(can_undo);
+        self.each_mini(|g| g.set_snackbar_undo(can_undo));
     }
 
     /// Reloads what an agent may have changed: apps, settings, and the theme.

@@ -39,5 +39,7 @@ and leading icon, with consistent spacing from the label and menu edge.
 ## Resulting plan
 
 2026-12-03: The user added this issue to the
-[focus plan](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).
-Reproduction and the affected layouts still need verification.
+[focus plan](../../plan/executed/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).
+2026-12-03 verification: RunBay `20261203-090804-check-1bc0` rendered the
+More tree with an active action offscreen in Full, Compact, and Icon.
+The spinner shares the label and leading icon's vertical center in all three.

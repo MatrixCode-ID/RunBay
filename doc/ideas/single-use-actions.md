@@ -2,7 +2,7 @@
 
 - **Date:** 2026-10-25
 - **Status:** planned
-- **Plan:** [action-groups-single-use-and-agent-connection](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md)
+- **Plan:** [action-groups-single-use-and-agent-connection](../../plan/executed/action-groups-single-use-and-agent-connection.md)
 
 ## Context
 

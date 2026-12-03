@@ -529,6 +529,15 @@ export component MainWindow inherits Window {
                             color: tab.selected ? Theme.on-secondary-container : Theme.on-surface-variant;
                             vertical-alignment: center;
                         }
+                        if tab.single-use: Image {
+                            source: Icons.auto-delete;
+                            colorize: Theme.on-surface-variant;
+                            width: 16px;
+                            height: 16px;
+                            y: (parent.height - self.height) / 2;
+                            accessible-role: text;
+                            accessible-label: "Single-use action";
+                        }
                         if tab.agent != "": AgentChip {
                             agent: tab.agent;
                             y: (parent.height - self.height) / 2;

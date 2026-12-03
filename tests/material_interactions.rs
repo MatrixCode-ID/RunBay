@@ -4,12 +4,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use runbay::{
-    ActionButton, ActionTreeBridge, ActionTreeRow, AppRow, CompactWindow, HistoryBridge,
-    HistoryRow, IconPopup, MainWindow, MiniBridge, SettingsBridge, Theme,
+    ActionButton, ActionTreeBridge, ActionTreeRow, AppRow, CompactWindow, EditorBridge,
+    HistoryBridge, HistoryRow, IconPopup, MainWindow, MiniBridge, SettingsBridge, Theme,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
 
@@ -211,6 +211,118 @@ fn grouped_more_centers_the_busy_indicator_in_all_modes() {
             "compact" => compact.hide().unwrap(),
             _ => popup.hide().unwrap(),
         }
+    }
+}
+
+#[test]
+fn action_tree_exposes_eyes_filter_separator_and_hidden_run_offscreen() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let full = MainWindow::new().unwrap();
+    window.set_size(PhysicalSize::new(1100, 736));
+    full.invoke_set_theme(1);
+    full.show().unwrap();
+    let folder = ActionTreeRow {
+        top_level: true,
+        shown: true,
+        key: "f:/Checks".into(),
+        entry_type: "folder".into(),
+        eye: "mixed".into(),
+        action: ActionButton {
+            name: "Checks".into(),
+            ..ActionButton::default()
+        },
+        ..ActionTreeRow::default()
+    };
+    let hidden = ActionTreeRow {
+        depth: 1,
+        shown: true,
+        key: "a:once".into(),
+        entry_type: "action".into(),
+        eye: "hidden".into(),
+        action: ActionButton {
+            name: "One-off".into(),
+            single_use: true,
+            ..ActionButton::default()
+        },
+        ..ActionTreeRow::default()
+    };
+    full.set_page("editor".into());
+    let editor = full.global::<EditorBridge>();
+    editor.set_tree(ModelRc::new(VecModel::from(vec![folder.clone(), hidden])));
+    let eyes = Rc::new(RefCell::new(Vec::new()));
+    let events = eyes.clone();
+    editor.on_tree_eye(move |key| events.borrow_mut().push(key));
+    snapshot(&window, "tree-eye-states");
+    click(&window, 500.0, 172.0);
+    key(&window, slint::platform::Key::Space);
+    assert_eq!(eyes.borrow().as_slice(), ["f:/Checks"]);
+
+    full.set_page("".into());
+    let app = AppRow {
+        id: "tree".into(),
+        name: "Explorer".into(),
+        initial: "E".into(),
+        status: "running".into(),
+        hidden_count: 1,
+        hidden_run: "latest".into(),
+        hidden_tooltip: "One-off".into(),
+        hidden_runs: ModelRc::new(VecModel::from(vec![runbay::RunRow {
+            title: "One-off".into(),
+            single_use: true,
+            ..runbay::RunRow::default()
+        }])),
+        bar_width: 8,
+        actions: ModelRc::new(VecModel::from(vec![ActionButton {
+            kind: "separator".into(),
+            ..ActionButton::default()
+        }])),
+        tree: ModelRc::new(VecModel::from(vec![folder])),
+        visible_folders: true,
+        visible_entries: 15,
+        ..AppRow::default()
+    };
+    let rows = Rc::new(VecModel::from(vec![app.clone()]));
+    full.set_apps(ModelRc::from(rows.clone()));
+    let clicked_run = Rc::new(RefCell::new(None));
+    let target = clicked_run.clone();
+    full.on_select_run(move |id| {
+        target.borrow_mut().replace(id);
+    });
+    let pixels = snapshot(&window, "tree-card-separator-and-hidden-run");
+    let outline = full.global::<Theme>().get_outline();
+    assert!(
+        (196..219).any(|y| (24..30).any(|x| {
+            let p = pixels[y * 1100 + x];
+            (p.r, p.g, p.b) == (outline.red(), outline.green(), outline.blue())
+        })),
+        "the root separator is visible"
+    );
+    click(&window, 230.0, 208.0);
+    assert_eq!(clicked_run.borrow().as_deref(), Some("latest"));
+
+    let filters = Rc::new(RefCell::new(Vec::new()));
+    let changes = filters.clone();
+    full.global::<ActionTreeBridge>()
+        .on_filter(move |_, text| changes.borrow_mut().push(text));
+    for count in [15, 16] {
+        rows.set_row_data(
+            0,
+            AppRow {
+                visible_entries: count,
+                ..app.clone()
+            },
+        );
+        filters.borrow_mut().clear();
+        render(&window);
+        click(&window, 198.0, 208.0);
+        assert!(!filters.borrow().is_empty(), "More opened");
+        snapshot(&window, &format!("tree-filter-{count}"));
+        click(&window, 110.0, 240.0);
+        window.dispatch_event(WindowEvent::KeyPressed { text: "h".into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: "h".into() });
+        assert_eq!(filters.borrow().iter().any(|text| text == "h"), count == 16);
+        click(&window, 400.0, 235.0);
     }
 }
 

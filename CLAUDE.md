@@ -192,10 +192,11 @@ RunBay will be published as open source under the **MIT license**.
   More uses a small circular target. Action icons are configurable per action,
   independently of the app avatar. See specification §§4.1, 6, and 7.
 - Standard actions may be removed per app and restored from Add action, which
-  offers only missing standard roles plus Custom action. All configured actions
-  appear directly as icon buttons in Full, Compact, and Icon. A three-dot menu
-  contains only actions that do not fit the available width (user decisions
-  2026-10-24). Folder-opening actions support the `folder_open` symbol.
+  offers missing standard roles plus Custom action. Full, Compact, and Icon
+  share an icon bar for visible root actions and separators. More shows
+  overflow root actions and visible action folders. The editor keeps hidden
+  actions accessible and shares folder expansion with More (user decision
+  2026-12-03). See specification §§4.1, 6, and 7.
 - Never bundle brand logos (IDEs, editors, products) as action icons. Offer
   generic Material Symbols (`code`, `integration_instructions`, ...) and let
   users pick their own image per action (`iconFile`, specification §4.1) (user

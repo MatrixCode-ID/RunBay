@@ -194,6 +194,7 @@ struct State {
     apps: Vec<LoadedApp>,
     expanded_folders: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     action_filters: HashMap<String, String>,
+    history_action_keys: Vec<(bool, String)>,
     groups: Groups,
     /// History records per app, newest last (cache).
     history: HashMap<String, Vec<RunRecord>>,
@@ -637,6 +638,10 @@ impl Controller {
     fn on_event(&self, event: RunEvent) {
         match event {
             RunEvent::Started(info) => {
+                if info.single_use {
+                    self.reload_apps();
+                    self.sync_single_use_editor(&info.app_id);
+                }
                 if self.state.borrow().displayed.is_none() {
                     self.display(Some(info.run_id.clone()));
                 }
@@ -659,7 +664,10 @@ impl Controller {
                 self.refresh_history();
             }
             RunEvent::Finished(info) => {
-                if info.log_path.is_some() {
+                if info.single_use {
+                    self.reload_apps();
+                    self.sync_single_use_editor(&info.app_id);
+                } else if info.log_path.is_some() {
                     let records = self.store.history(&info.app_id).read().unwrap_or_default();
                     self.state
                         .borrow_mut()
@@ -821,7 +829,10 @@ impl Controller {
                         .app_name_of_record(&record)
                         .unwrap_or_else(|| "?".into());
                     (
-                        format!("{app_name} · {}", record.action_id),
+                        format!(
+                            "{app_name} · {}",
+                            record.action_name.as_deref().unwrap_or(&record.action_id)
+                        ),
                         record.status.as_str().to_string(),
                         record.agent.clone().unwrap_or_default(),
                         path.exists(),
@@ -849,9 +860,17 @@ impl Controller {
             .collect();
         if let Some(id) = &displayed
             && !tabs.iter().any(|t| t.run_id.as_str() == id)
-            && let Some(run) = self.manager.find(id)
         {
-            tabs.push(convert::run_row(&run.info(), displayed.as_deref(), true));
+            if let Some(run) = self.manager.find(id) {
+                tabs.push(convert::run_row(&run.info(), displayed.as_deref(), true));
+            } else if let Some((record, _)) = self.find_record(id)
+                && record.single_use
+            {
+                let name = self.app_name_of_record(&record).unwrap_or_default();
+                let mut tab = convert::record_row(&record, &record.action_id, displayed.as_deref());
+                tab.title = format!("{name} · {}", tab.title).into();
+                tabs.push(tab);
+            }
         }
         ui.set_tabs(ModelRc::new(VecModel::from(tabs)));
     }
@@ -988,6 +1007,7 @@ impl Controller {
                     .any(|r| r.action_id == action.id && r.is_busy()),
                 agent: running.is_some_and(|r| r.agent.is_some()),
                 bar_offset: 0,
+                single_use: action.single_use,
             }
         };
         let buttons: HashMap<_, _> = app
@@ -1029,8 +1049,10 @@ impl Controller {
         let hidden: Vec<_> = active_infos
             .iter()
             .filter(|info| {
-                app.action(&info.action_id)
-                    .is_some_and(|a| !a.position.visible || a.position.path != "/")
+                info.single_use
+                    || app
+                        .action(&info.action_id)
+                        .is_some_and(|a| !a.position.visible || a.position.path != "/")
             })
             .collect();
         let hidden_tooltip = hidden
@@ -1148,6 +1170,12 @@ impl Controller {
             hidden_count: hidden.len() as i32,
             hidden_agent: hidden.iter().any(|run| run.agent.is_some()),
             hidden_tooltip: hidden_tooltip.into(),
+            hidden_runs: ModelRc::new(VecModel::from(
+                hidden
+                    .iter()
+                    .map(|run| convert::run_row(run, None, false))
+                    .collect::<Vec<_>>(),
+            )),
             hidden_run: hidden
                 .last()
                 .map_or_else(SharedString::new, |run| run.run_id.clone().into()),
@@ -1202,10 +1230,13 @@ impl Controller {
         let Some(id) = self.state.borrow_mut().confirm_app.take() else {
             return;
         };
+        let gate = self.manager.start_gate(&id);
+        let _start = gate.lock().unwrap();
         for run in self.manager.active_for_app(&id) {
             run.stop();
             run.wait(Duration::from_secs(10));
         }
+        let _mutation = self.store.app_mutation();
         self.report(self.store.delete_app(&id));
         self.reload_apps();
     }

@@ -27,8 +27,6 @@ crash the whole UI instead of showing an errored card as intended.
 
 ## Decisions and open questions
 
-No code has been changed for this finding.
-
 - 2026-12-03: The user decided that valid apps sharing an `order` are sorted
   by name and RunBay persists distinct `order` values in that sequence.
   Apply the repair within the affected group, where users can later change the
@@ -42,7 +40,11 @@ No code has been changed for this finding.
 - 2026-12-03: Log other recoverable startup errors and continue when the
   affected operation can safely be skipped.
 
+2026-12-03 verification: RunBay `20261203-090804-check-1bc0` started with
+two corrupt definitions, repaired and saved a tied group in name order,
+and loaded the later saved order on restart.
+
 ## Plan
 
 2026-12-03: The user added this issue to the
-[focus plan](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).
+[focus plan](../../plan/executed/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).

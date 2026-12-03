@@ -53,6 +53,10 @@ Build and Custom runs.
   and let the remaining children keep running. Waiting for all children stays
   the default for actions without a saved policy.
 
+2026-12-03 verification: RunBay `20261203-090804-check-1bc0` verified all
+three policies with a real PowerShell helper, including exit status, Stop,
+retained child ownership, and a separately launched helper.
+
 ## Reusable emulators and Stop (2026-10-26)
 
 A mobile client action started an Android emulator with Start-Process. Because
@@ -79,4 +83,4 @@ must wait for an existing emulator instead of trying to boot a second instance.
 ## Plan
 
 2026-12-03: The user added this issue to the
-[focus plan](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).
+[focus plan](../../plan/executed/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).

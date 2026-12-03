@@ -108,9 +108,12 @@ impl Draft {
 
     fn add_structure(&mut self, kind: &str) -> Result<()> {
         let selection = self.selection();
-        let path = self.selected_folder();
         if kind == "folder" {
             let folders = self.app.actions.all_folders();
+            let path = match &selection {
+                Some(EntryKey::Folder(path)) => path.as_str(),
+                _ => "/",
+            };
             let base = path.trim_end_matches('/');
             let path = (1..)
                 .map(|number| {
@@ -135,7 +138,7 @@ impl Draft {
         } else {
             let path = match &selection {
                 Some(EntryKey::Folder(path)) => action_tree::parent(path).to_owned(),
-                _ => path,
+                _ => self.selected_folder(),
             };
             let index = self.app.actions.next_index(&path);
             let key = EntryKey::Separator(path.clone(), index);
@@ -412,7 +415,8 @@ impl Controller {
                     icon_name: action.icon_name().into(),
                     has_image: image.is_some(),
                     image: image.unwrap_or_default(),
-                    enabled,
+                    enabled: enabled && !action.single_use,
+                    single_use: action.single_use,
                     status: if running.is_empty() { "" } else { "running" }.into(),
                     busy: running.iter().any(crate::runner::RunInfo::is_busy),
                     agent: running.iter().any(|run| run.agent.is_some()),
@@ -534,6 +538,7 @@ impl Controller {
             ChildProcesses::Keep => 2,
         });
         g.set_persistent(action.persistent);
+        g.set_single_use(action.single_use);
         let (index, count) = retention_controls(action.retention);
         g.set_retention_index(index);
         g.set_retention_count(count.into());
@@ -722,6 +727,18 @@ impl Controller {
         }));
         g.on_tree_remove(with(|c| {
             c.edit_tree(|draft| {
+                if let Some(EntryKey::Action(id)) = draft.selection()
+                    && draft
+                        .app
+                        .action(&id)
+                        .is_some_and(|action| action.single_use)
+                    && c.manager
+                        .active_for_app(&draft.app.id)
+                        .iter()
+                        .any(|run| run.info().action_id == id)
+                {
+                    bail!("Stop the single-use action before removing it");
+                }
                 draft.remove_selected();
                 Ok(())
             });
@@ -737,10 +754,20 @@ impl Controller {
         g.on_tree_eye(with_key(|c, key| {
             if let Some(key) = convert::parse_entry_key(&key) {
                 c.edit_tree(|draft| {
+                    if let EntryKey::Action(id) = &key
+                        && draft.app.action(id).is_some_and(|action| action.single_use)
+                    {
+                        return Ok(());
+                    }
                     let shown = draft.app.actions.visibility(&key) != Visibility::Visible;
                     draft.app.actions.set_visible(&key, shown);
                     Ok(())
                 });
+            }
+        }));
+        g.on_keep_single_use(with(|c| {
+            if let Err(error) = c.keep_single_use() {
+                c.editor_error(error);
             }
         }));
         g.on_tree_toggle(with_key(|c, key| {
@@ -767,11 +794,22 @@ impl Controller {
                 convert::parse_entry_key(&target),
             ) {
                 c.edit_tree(|draft| {
+                    if let EntryKey::Action(id) = &source
+                        && draft.app.action(id).is_some_and(|action| action.single_use)
+                        && placement == "into"
+                    {
+                        bail!("Keep the single-use action before moving it into a folder");
+                    }
+                    let before = draft.app.actions.clone();
                     let key = draft
                         .app
                         .actions
                         .move_entry(&source, &target, &placement)
                         .map_err(anyhow::Error::msg)?;
+                    if let Err(error) = draft.app.validate() {
+                        draft.app.actions = before;
+                        bail!(error);
+                    }
                     draft.select(key);
                     Ok(())
                 });
@@ -817,7 +855,10 @@ impl Controller {
                     .id
                     .clone();
                 // The script must exist on disk for the external editor.
-                let mut app = c.app(&d.app.id).context("save the app first")?;
+                let _mutation = c.store.app_mutation();
+                let crate::data::LoadedApp::Ok(mut app) = c.store.load_app(&d.app.id) else {
+                    bail!("save the app first");
+                };
                 if app.action(&action_id).is_none() {
                     bail!("save the app first to create this action");
                 }
@@ -961,9 +1002,74 @@ impl Controller {
         }
     }
 
+    fn keep_single_use(&self) -> Result<()> {
+        let _mutation = self.store.app_mutation();
+        {
+            let mut draft = self.editor.borrow_mut();
+            let draft = draft.as_mut().context("no app is being edited")?;
+            let Some(EntryKey::Action(id)) = draft.selection() else {
+                bail!("no action is selected");
+            };
+            let crate::data::LoadedApp::Ok(mut app) = self.store.load_app(&draft.app.id) else {
+                bail!("the app no longer exists");
+            };
+            let action = app
+                .action_mut(&id)
+                .filter(|action| action.single_use)
+                .context("the single-use action has already finished")?;
+            action.single_use = false;
+            action.position.visible = false;
+            self.store.save_app(&app)?;
+            if let Some(action) = draft.app.action_mut(&id) {
+                action.single_use = false;
+                action.position.visible = false;
+            }
+        }
+        self.reload_apps();
+        self.load_selected_action();
+        Ok(())
+    }
+
+    pub(super) fn sync_single_use_editor(&self, app_id: &str) {
+        let Some(app) = self.app(app_id) else { return };
+        if !self
+            .editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|draft| draft.app.id == app_id)
+        {
+            return;
+        }
+        if self.commit_action().is_err() {
+            return;
+        }
+        if let Some(draft) = self.editor.borrow_mut().as_mut() {
+            let selection = draft.selection();
+            draft.app.actions.items.retain(|action| {
+                !action.single_use || app.action(&action.id).is_some_and(|saved| saved.single_use)
+            });
+            for action in app.actions.items.iter().filter(|action| action.single_use) {
+                if draft.app.action(&action.id).is_none() {
+                    draft
+                        .scripts
+                        .insert(action.id.clone(), self.store.read_script(&app, &action.id));
+                    draft.app.actions.items.push(action.clone());
+                }
+            }
+            draft.selected = draft
+                .selected
+                .min(draft.app.actions.items.len().saturating_sub(1));
+            if let Some(key) = selection {
+                draft.select(key);
+            }
+        }
+        self.load_selected_action();
+    }
+
     /// Validates the draft and writes it to disk.
     fn save_editor(&self) -> Result<()> {
         self.commit_action()?;
+        let _mutation = self.store.app_mutation();
         let ui = self.ui();
         let g = ui.global::<EditorBridge>();
         let mut editor = self.editor.borrow_mut();
@@ -981,7 +1087,10 @@ impl Controller {
             self.store.create_app(&name, &settings)?
         } else {
             self.store.ensure_unique_name(&name, Some(&d.app.id))?;
-            self.app(&d.app.id).context("the app no longer exists")?
+            match self.store.load_app(&d.app.id) {
+                crate::data::LoadedApp::Ok(app) => app,
+                _ => bail!("the app no longer exists"),
+            }
         };
         // Keep the draft actions but the real id and the scripts known on disk.
         let previous = app.clone();
@@ -995,6 +1104,22 @@ impl Controller {
         };
         app.env = env;
         app.actions = d.app.actions.clone();
+        app.actions.items.retain(|action| {
+            !action.single_use
+                || previous
+                    .action(&action.id)
+                    .is_some_and(|saved| saved.single_use)
+        });
+        for action in previous
+            .actions
+            .items
+            .iter()
+            .filter(|action| action.single_use)
+        {
+            if app.action(&action.id).is_none() {
+                app.actions.items.push(action.clone());
+            }
+        }
         for action in &mut app.actions.items {
             let old = previous.action(&action.id);
             action.script = old.and_then(|p| p.script.clone());
@@ -1061,7 +1186,7 @@ impl Controller {
             self.store.save_groups(&groups)?;
         }
         self.store.save_app(&app)?;
-        let _ = self.store.history(&app.id).apply_retention(&app);
+        let _ = self.manager.apply_history_retention(&app);
         *editor = None;
         drop(editor);
         ui.set_page("".into());

@@ -120,6 +120,83 @@ fn failure_keeps_exit_code() {
 }
 
 #[test]
+fn keeping_a_single_use_action_preserves_its_script_and_logs_the_run() {
+    let f = Fixture::new();
+    let mut app = f.app("Keep one-off", &[]);
+    let mut action = ActionDef::new(ActionKind::Custom, &Settings::default());
+    action.single_use = true;
+    action.position.visible = false;
+    action.retention = Retention::Off;
+    app.actions.items.push(action);
+    f.store().write_script(&mut app, "custom", "while (-not (Test-Path done.flag)) { Start-Sleep -Milliseconds 50 }; Write-Output 'kept'").unwrap();
+    f.store().save_app(&app).unwrap();
+    let mut request = RunRequest::ui(&app.id, "custom");
+    request.single_use = true;
+    let StartOutcome::Started(run) = f.manager.start(request).unwrap() else {
+        panic!("one-off did not start");
+    };
+    app.action_mut("custom").unwrap().single_use = false;
+    f.store().save_app(&app).unwrap();
+    std::fs::write(f.work.join("done.flag"), "done").unwrap();
+    assert!(run.wait(Duration::from_secs(12)));
+    assert_eq!(run.info().status, RunStatus::Success);
+    let run_record = f.store().history(&app.id).read().unwrap().pop().unwrap();
+    assert!(run_record.single_use);
+    assert!(f.store().history(&app.id).log_path(&run_record).exists());
+    let runbay::data::LoadedApp::Ok(kept) = f.store().load_app(&app.id) else {
+        panic!("app missing");
+    };
+    let kept_action = kept.action("custom").unwrap();
+    assert!(!kept_action.single_use && !kept_action.position.visible);
+    assert!(f.store().script_path(&kept, "custom").unwrap().exists());
+}
+
+#[test]
+fn startup_removes_single_use_actions_and_retains_stopped_history() {
+    let f = Fixture::new();
+    let mut app = f.app("Interrupted one-off", &[]);
+    let mut action = ActionDef::new(ActionKind::Custom, &Settings::default());
+    action.single_use = true;
+    action.position.visible = false;
+    app.actions.items.push(action);
+    f.store()
+        .write_script(&mut app, "custom", "Write-Output once")
+        .unwrap();
+    f.store().save_app(&app).unwrap();
+    let start = chrono::Local::now().fixed_offset();
+    let history = f.store().history(&app.id);
+    history
+        .append(&runbay::data::RunRecord {
+            run_id: "interrupted".into(),
+            action_id: "custom".into(),
+            start,
+            end: None,
+            exit_code: None,
+            status: RunStatus::Running,
+            source: runbay::data::Source::Mcp,
+            agent: Some("Test agent".into()),
+            log: "interrupted.log".into(),
+            single_use: true,
+            action_name: Some("New action".into()),
+        })
+        .unwrap();
+    f.manager.startup_cleanup();
+    let runbay::data::LoadedApp::Ok(app) = f.store().load_app(&app.id) else {
+        panic!("app missing");
+    };
+    assert!(app.action("custom").is_none());
+    assert!(
+        !f.store()
+            .app_dir(&app.id)
+            .join("actions/custom.ps1")
+            .exists()
+    );
+    let records = history.read().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].status, RunStatus::Stopped);
+}
+
+#[test]
 fn child_process_policy_preserves_script_exit_and_active_stop() {
     let f = Fixture::new();
     let mut reusable = Command::new("ping.exe")

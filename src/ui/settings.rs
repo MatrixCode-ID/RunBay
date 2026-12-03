@@ -122,6 +122,7 @@ impl Controller {
         g.set_taskbar_full(s.taskbar_full);
         g.set_taskbar_compact(s.taskbar_compact);
         g.set_line_limit(s.output_line_limit.to_string().into());
+        g.set_single_use_history(s.single_use_history.to_string().into());
         g.set_when_running_index(when_running_index(s.default_when_running));
         let r = &s.default_retention;
         let (i, c) = retention_controls(r.build);
@@ -218,6 +219,11 @@ impl Controller {
             s.output_line_limit = limit;
         }
         s.default_when_running = when_running_of(g.get_when_running_index());
+        if let Ok(limit) = g.get_single_use_history().trim().parse::<u32>()
+            && (1..=1000).contains(&limit)
+        {
+            s.single_use_history = limit;
+        }
         let r = &mut s.default_retention;
         if let Ok(v) = parse_retention(g.get_retention_build(), &g.get_count_build()) {
             r.build = v;

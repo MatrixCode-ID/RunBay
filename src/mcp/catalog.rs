@@ -128,6 +128,27 @@ pub const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "run_once",
+        description: "Create a hidden single-use action and run its PowerShell script immediately. The action and script are removed after completion; output and the named run remain in Action History. wait, timeout_seconds, tail, and if_running behave like run_action.",
+        read_only: false,
+        schema: || {
+            object(
+                json!({
+                    "app_id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "script": { "type": "string" },
+                    "working_directory": { "type": ["string", "null"] },
+                    "env": env_schema(),
+                    "wait": { "type": "boolean", "default": false },
+                    "timeout_seconds": { "type": "integer", "minimum": 1, "default": 600 },
+                    "tail": { "type": "integer", "minimum": 0, "default": 200 },
+                    "if_running": { "type": "string", "enum": ["restart", "parallel"] }
+                }),
+                &["app_id", "name", "script"],
+            )
+        },
+    },
+    ToolDef {
         name: "wait_run",
         description: "Wait for a started run to finish, up to timeout_seconds (default 600). Returns the same result as run_action with wait=true.",
         // Waiting changes nothing, so it is never confirmed.
@@ -272,6 +293,7 @@ pub const TOOLS: &[ToolDef] = &[
                     "taskbar_full": { "type": "boolean" },
                     "taskbar_compact": { "type": "boolean" },
                     "output_line_limit": { "type": "integer", "minimum": 100 },
+                    "single_use_history": { "type": "integer", "minimum": 1, "maximum": 1000 },
                     "default_when_running": { "type": "string", "enum": ["ask", "reject", "restart", "parallel"] },
                     "auto_update": { "type": "boolean" }
                 }),

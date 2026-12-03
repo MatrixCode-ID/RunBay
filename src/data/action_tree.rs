@@ -114,7 +114,8 @@ impl<'de> Deserialize<'de> for ActionTree {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut tree = Self::default();
         let mut seen = BTreeSet::new();
-        let mut files = BTreeMap::<String, Vec<(i32, EntryKey, usize)>>::new();
+        let mut files = BTreeMap::<String, Vec<(i32, usize, EntryKey, usize)>>::new();
+        let mut folder_origins = BTreeMap::new();
         let entries = Vec::<serde_json::Value>::deserialize(deserializer)?;
         for (offset, mut value) in entries.into_iter().enumerate() {
             let object = value
@@ -136,16 +137,22 @@ impl<'de> Deserialize<'de> for ActionTree {
                         ));
                         continue;
                     }
+                    if tree.folders.contains_key(&folder.path) {
+                        tree.warnings
+                            .push(format!("Duplicate folder definition {:?}.", folder.path));
+                        continue;
+                    }
                     folder.index.get_or_insert((offset as i32) * 10);
                     let key = EntryKey::Folder(folder.path.clone());
-                    files.entry(parent(&folder.path).into()).or_default().push((
+                    let container = parent(&folder.path);
+                    record_folder_origins(&mut folder_origins, container, offset);
+                    files.entry(container.into()).or_default().push((
                         folder.index.unwrap(),
-                        key,
                         offset,
+                        key,
+                        0,
                     ));
-                    if tree.folders.insert(folder.path.clone(), folder).is_some() {
-                        tree.warnings.push("Duplicate folder definition.".into());
-                    }
+                    tree.folders.insert(folder.path.clone(), folder);
                     continue;
                 }
                 WireEntry::Separator { path, index } => {
@@ -164,24 +171,37 @@ impl<'de> Deserialize<'de> for ActionTree {
                 position.path = root();
             }
             let index = *position.index.get_or_insert((offset as i32) * 10);
+            record_folder_origins(&mut folder_origins, &position.path, offset);
             // Separators with duplicate ids are disambiguated by their row offset during repair.
             let key = action_id.map_or_else(
                 || EntryKey::Separator(position.path.clone(), index),
                 EntryKey::Action,
             );
-            files
-                .entry(position.path.clone())
-                .or_default()
-                .push((index, key, separator_offset));
+            files.entry(position.path.clone()).or_default().push((
+                index,
+                offset,
+                key,
+                separator_offset,
+            ));
+        }
+        for (path, folder) in tree.all_folders() {
+            if !tree.folders.contains_key(&path) {
+                files.entry(parent(&path).into()).or_default().push((
+                    folder.index.unwrap_or_default(),
+                    folder_origins[&path],
+                    EntryKey::Folder(path),
+                    0,
+                ));
+            }
         }
         for (path, entries) in &mut files {
             seen.clear();
-            if entries.iter().any(|(index, _, _)| !seen.insert(*index)) {
+            if entries.iter().any(|(index, _, _, _)| !seen.insert(*index)) {
                 tree.warnings.push(format!(
                     "Duplicate sibling index in {path}; using file order for ties."
                 ));
-                entries.sort_by_key(|(index, _, _)| *index);
-                for (number, (_, key, offset)) in entries.iter().enumerate() {
+                entries.sort_by_key(|(index, origin, _, _)| (*index, *origin));
+                for (number, (_, _, key, offset)) in entries.iter().enumerate() {
                     let position = if matches!(key, EntryKey::Separator(..)) {
                         tree.separators.get_mut(*offset)
                     } else {
@@ -194,6 +214,13 @@ impl<'de> Deserialize<'de> for ActionTree {
             }
         }
         Ok(tree)
+    }
+}
+
+fn record_folder_origins(origins: &mut BTreeMap<String, usize>, mut path: &str, offset: usize) {
+    while path != "/" {
+        origins.entry(path.to_owned()).or_insert(offset);
+        path = parent(path);
     }
 }
 
@@ -404,11 +431,33 @@ impl ActionTree {
         })
     }
 
+    fn descendant_visibility(&self, folder: &str) -> (usize, usize) {
+        let folders = self.all_folders();
+        let occupied: BTreeSet<&str> = folders
+            .keys()
+            .map(|path| parent(path))
+            .chain(
+                self.items
+                    .iter()
+                    .map(|action| action.position.path.as_str()),
+            )
+            .collect();
+        let (mut total, mut shown) = self.counts(folder);
+        for empty in folders
+            .values()
+            .filter(|entry| inside(&entry.path, folder) && !occupied.contains(entry.path.as_str()))
+        {
+            total += 1;
+            shown += usize::from(empty.visible);
+        }
+        (total, shown)
+    }
+
     /// Returns the eye state for a row.
     pub fn visibility(&self, key: &EntryKey) -> Visibility {
         let shown = match key {
             EntryKey::Folder(folder) => {
-                let (total, shown) = self.counts(folder);
+                let (total, shown) = self.descendant_visibility(folder);
                 if shown != 0 && shown != total {
                     return Visibility::Mixed;
                 }
@@ -459,7 +508,7 @@ impl ActionTree {
             EntryKey::Separator(..) => return,
         };
         while ancestor != "/" {
-            let (total, visible) = self.counts(&ancestor);
+            let (total, visible) = self.descendant_visibility(&ancestor);
             self.position_mut(&EntryKey::Folder(ancestor.clone()))
                 .unwrap()
                 .visible = total == visible && shown;
@@ -613,6 +662,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_subfolders_contribute_to_the_parent_eye() {
+        let mut tree: ActionTree = serde_json::from_value(json!([
+            {"type":"folder","path":"/Parent","index":10},
+            {"type":"folder","path":"/Parent/First","index":10},
+            {"type":"folder","path":"/Parent/Second","index":20}
+        ]))
+        .unwrap();
+        let parent = EntryKey::Folder("/Parent".into());
+        let first = EntryKey::Folder("/Parent/First".into());
+        let second = EntryKey::Folder("/Parent/Second".into());
+        tree.set_visible(&first, false);
+        assert_eq!(tree.visibility(&parent), Visibility::Mixed);
+        tree.set_visible(&second, false);
+        assert_eq!(tree.visibility(&parent), Visibility::Hidden);
+        tree.set_visible(&parent, true);
+        assert_eq!(tree.visibility(&first), Visibility::Visible);
+        assert_eq!(tree.visibility(&second), Visibility::Visible);
+    }
+
+    #[test]
     fn inferred_folders_order_repair_and_paths_round_trip() {
         let mut tree: ActionTree = serde_json::from_value(json!([
             {"id":"build","name":"Build","kind":"build","retention":{"mode":"off"},"path":"bad","index":30},
@@ -624,7 +693,9 @@ mod tests {
         assert_eq!(tree.warnings.len(), 2);
         assert!(tree.all_folders().contains_key("/Checks/nested"));
         assert!(tree.all_folders().contains_key("/checks"));
-        assert_eq!(tree.siblings("/")[0].1, EntryKey::Action("build".into()));
+        let siblings = tree.siblings("/");
+        assert_eq!(siblings[1].1, EntryKey::Action("build".into()));
+        assert!(matches!(siblings[2].1, EntryKey::Separator(..)));
         let child = EntryKey::Action("run".into());
         let folder = EntryKey::Folder("/Checks".into());
         assert!(

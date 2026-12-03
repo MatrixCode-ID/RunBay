@@ -74,7 +74,7 @@ pub trait AgentUi: Send + Sync {
     /// The set of connected agents changed.
     fn agents_changed(&self, agents: Vec<String>);
     /// An agent changed an app, action, script, or setting.
-    fn changed(&self, agent: &str, description: String, undo: Undo);
+    fn changed(&self, agent: &str, description: String, undo: Option<Undo>);
 }
 
 struct Session {
@@ -296,7 +296,12 @@ impl Host {
 
     /// Reports an agent change to the GUI.
     pub(super) fn changed(&self, agent: &str, description: String, undo: Undo) {
-        self.ui.changed(agent, description, undo);
+        self.ui.changed(agent, description, Some(undo));
+    }
+
+    /// Reports an agent operation without offering Undo.
+    pub(super) fn announce(&self, agent: &str, description: String) {
+        self.ui.changed(agent, description, None);
     }
 
     /// Captures the files of an app (without history).
@@ -324,16 +329,23 @@ impl Host {
 
     /// Reverses an agent change.
     pub fn undo(&self, undo: Undo) -> Result<()> {
+        let _mutation = self.store.app_mutation();
         match undo {
             Undo::App {
                 app_id,
                 before: None,
-            } => self.store.delete_app(&app_id),
+            } => {
+                if !self.manager.active_for_app(&app_id).is_empty() {
+                    bail!("stop the app's active runs before undoing its creation");
+                }
+                self.store.delete_app(&app_id)
+            }
             Undo::App {
                 app_id,
-                before: Some(snapshot),
+                before: Some(mut snapshot),
             } => {
                 let dir = self.store.app_dir(&app_id);
+                self.preserve_single_use_actions(&app_id, &mut snapshot)?;
                 let _ = fs::remove_dir_all(dir.join("actions"));
                 if let Ok(entries) = fs::read_dir(&dir) {
                     for entry in entries.flatten() {
@@ -360,6 +372,67 @@ impl Host {
                 Ok(())
             }
         }
+    }
+
+    fn preserve_single_use_actions(&self, app_id: &str, snapshot: &mut AppSnapshot) -> Result<()> {
+        use crate::data::{AppDef, LoadedApp};
+
+        let Some(index) = snapshot
+            .files
+            .iter()
+            .position(|(path, _)| path == std::path::Path::new("app.json"))
+        else {
+            return Ok(());
+        };
+        let mut restored: AppDef = serde_json::from_slice(&snapshot.files[index].1)?;
+        let stale: Vec<_> = restored
+            .actions
+            .items
+            .extract_if(.., |action| action.single_use)
+            .collect();
+        let current = match self.store.load_app(app_id) {
+            LoadedApp::Ok(app) => Some(app),
+            LoadedApp::Errored { .. } => None,
+        };
+        let live: Vec<_> = current
+            .iter()
+            .flat_map(|app| app.actions.items.iter())
+            .filter(|a| a.single_use)
+            .collect();
+        if stale.is_empty() && live.is_empty() {
+            return Ok(());
+        }
+        snapshot.files[index].1 = Vec::new();
+        snapshot.files.retain(|(path, _)| {
+            !stale.iter().any(|action| {
+                action
+                    .script
+                    .as_deref()
+                    .is_some_and(|script| path == std::path::Path::new(script))
+            })
+        });
+        for action in live {
+            if restored.action(&action.id).is_some() {
+                bail!(
+                    "finish the single-use action \"{}\" before undoing",
+                    action.name
+                );
+            }
+            if let Some(script) = &action.script {
+                let path = PathBuf::from(script);
+                let bytes = fs::read(self.store.app_dir(app_id).join(&path))?;
+                snapshot.files.push((path, bytes));
+            }
+            restored.actions.items.push(action.clone());
+        }
+        restored.validate().map_err(anyhow::Error::msg)?;
+        let saved = snapshot
+            .files
+            .iter_mut()
+            .find(|(path, _)| path == std::path::Path::new("app.json"))
+            .unwrap();
+        saved.1 = serde_json::to_vec_pretty(&restored)?;
+        Ok(())
     }
 }
 

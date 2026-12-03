@@ -37,6 +37,7 @@ export struct ActionButton {
     agent: bool,
     // Separators consume a narrow slot on the card.
     bar-offset: int,
+    single-use: bool,
 }
 
 export struct ActionTreeRow {
@@ -64,6 +65,7 @@ export struct RunRow {
     // Start in Clock seconds, for the live elapsed time while running.
     started: int,
     selected: bool,
+    single-use: bool,
 }
 
 // Seconds since RunBay started, advanced once a second only while runs are active, so
@@ -114,6 +116,7 @@ export struct AppRow {
     hidden-agent: bool,
     hidden-tooltip: string,
     hidden-run: string,
+    hidden-runs: [RunRow],
     runs: [RunRow],
 }
 

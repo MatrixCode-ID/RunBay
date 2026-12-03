@@ -49,33 +49,66 @@ impl Controller {
                     app.actions
                         .items
                         .iter()
+                        .filter(|action| !action.single_use)
                         .map(|x| (x.id.clone(), x.name.clone()))
                         .collect(),
                 )),
                 _ => None,
             })
             .collect();
-        let mut action_names: Vec<String> = apps
+        let mut runs = all_runs(&self.host, None);
+        let mut action_names: Vec<_> = apps
             .iter()
-            .flat_map(|(_, _, actions)| actions.iter().map(|(_, n)| n.clone()))
+            .flat_map(|(_, _, actions)| actions.iter().map(|(_, name)| (false, name.clone())))
+            .chain(
+                runs.iter()
+                    .filter(|(record, _)| record.single_use)
+                    .map(|(record, _)| {
+                        (
+                            true,
+                            record
+                                .action_name
+                                .clone()
+                                .unwrap_or_else(|| record.action_id.clone()),
+                        )
+                    }),
+            )
             .collect();
         action_names.sort();
         action_names.dedup();
+        let action_filter = {
+            let mut state = self.state.borrow_mut();
+            let selected = usize::try_from(g.get_action_filter() - 1)
+                .ok()
+                .and_then(|i| state.history_action_keys.get(i))
+                .cloned();
+            state.history_action_keys.clone_from(&action_names);
+            selected.filter(|key| action_names.contains(key))
+        };
 
         let mut app_filters = vec![SharedString::from("All apps")];
         app_filters.extend(apps.iter().map(|(_, n, _)| SharedString::from(n.as_str())));
         let mut action_filters = vec![SharedString::from("All actions")];
-        action_filters.extend(action_names.iter().map(|n| SharedString::from(n.as_str())));
+        action_filters.extend(action_names.iter().map(|(single_use, name)| {
+            if *single_use {
+                format!("{name} (single-use)").into()
+            } else {
+                name.as_str().into()
+            }
+        }));
         g.set_app_filters(ModelRc::new(VecModel::from(app_filters)));
         g.set_action_filters(ModelRc::new(VecModel::from(action_filters)));
+        g.set_action_filter(
+            action_filter
+                .as_ref()
+                .and_then(|key| action_names.iter().position(|n| n == key))
+                .map_or(0, |index| index as i32 + 1),
+        );
 
         let app_filter = usize::try_from(g.get_app_filter() - 1)
             .ok()
             .and_then(|i| apps.get(i))
             .map(|a| a.0.clone());
-        let action_filter = usize::try_from(g.get_action_filter() - 1)
-            .ok()
-            .and_then(|i| action_names.get(i).cloned());
         let status_filter = match g.get_status_filter() {
             1 => Some(RunStatus::Running),
             2 => Some(RunStatus::Success),
@@ -90,39 +123,45 @@ impl Controller {
         };
         let displayed = self.state.borrow().displayed.clone();
 
-        let mut runs = all_runs(&self.host, app_filter.as_deref());
+        runs.retain(|(_, app)| app_filter.as_ref().is_none_or(|id| app == id));
         runs.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.run_id.cmp(&a.0.run_id)));
-        let rows: Vec<HistoryRow> = runs
-            .iter()
-            .filter_map(|(r, app_id)| {
-                let (_, app_name, actions) = apps.iter().find(|a| &a.0 == app_id)?;
-                let action_name = actions
-                    .iter()
-                    .find(|(id, _)| id == &r.action_id)
-                    .map_or(r.action_id.clone(), |(_, n)| n.clone());
-                let keep = action_filter.as_ref().is_none_or(|f| f == &action_name)
-                    && status_filter.is_none_or(|f| f == r.status)
-                    && source_filter.is_none_or(|f| f == r.source);
-                keep.then(|| HistoryRow {
-                    run_id: r.run_id.clone().into(),
-                    title: format!("{app_name} · {action_name}").into(),
-                    status: r.status.as_str().into(),
-                    busy: self
-                        .manager
-                        .find(&r.run_id)
-                        .is_some_and(|run| run.info().is_busy()),
-                    agent: r.agent.clone().unwrap_or_default().into(),
-                    time: convert::time_label(&r.start).into(),
-                    duration: r
-                        .end
-                        .map(|end| convert::duration_label(end - r.start))
-                        .unwrap_or_default()
-                        .into(),
-                    selected: displayed.as_deref() == Some(r.run_id.as_str()),
+        let rows: Vec<HistoryRow> =
+            runs.iter()
+                .filter_map(|(r, app_id)| {
+                    let (_, app_name, actions) = apps.iter().find(|a| &a.0 == app_id)?;
+                    let action_name = if r.single_use {
+                        r.action_name.as_deref().unwrap_or(&r.action_id)
+                    } else {
+                        actions
+                            .iter()
+                            .find(|(id, _)| id == &r.action_id)
+                            .map_or(r.action_id.as_str(), |(_, name)| name.as_str())
+                    };
+                    let keep = action_filter.as_ref().is_none_or(|(single, name)| {
+                        *single == r.single_use && name == action_name
+                    }) && status_filter.is_none_or(|f| f == r.status)
+                        && source_filter.is_none_or(|f| f == r.source);
+                    keep.then(|| HistoryRow {
+                        run_id: r.run_id.clone().into(),
+                        title: format!("{app_name} · {action_name}").into(),
+                        status: r.status.as_str().into(),
+                        busy: self
+                            .manager
+                            .find(&r.run_id)
+                            .is_some_and(|run| run.info().is_busy()),
+                        agent: r.agent.clone().unwrap_or_default().into(),
+                        time: convert::time_label(&r.start).into(),
+                        duration: r
+                            .end
+                            .map(|end| convert::duration_label(end - r.start))
+                            .unwrap_or_default()
+                            .into(),
+                        selected: displayed.as_deref() == Some(r.run_id.as_str()),
+                        single_use: r.single_use,
+                    })
                 })
-            })
-            .take(MAX_ROWS)
-            .collect();
+                .take(MAX_ROWS)
+                .collect();
         g.set_rows(ModelRc::new(VecModel::from(rows)));
     }
 

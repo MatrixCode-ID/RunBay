@@ -140,6 +140,9 @@ pub struct ActionDef {
     /// A Custom action's active status uses the same lamp as Run.
     #[serde(default)]
     pub persistent: bool,
+    /// Remove this hidden, agent-created action after its run.
+    #[serde(default)]
+    pub single_use: bool,
     /// Stable slug, unique within the app.
     pub id: String,
     /// Display name.
@@ -214,6 +217,7 @@ impl ActionDef {
             position: ActionPosition::default(),
             child_processes: ChildProcesses::Wait,
             persistent: false,
+            single_use: false,
             id: id.into(),
             name: name.into(),
             kind,
@@ -291,6 +295,17 @@ impl AppDef {
         }
         let mut seen = std::collections::HashSet::new();
         for action in &self.actions.items {
+            if action.single_use
+                && (action.kind != ActionKind::Custom
+                    || action.icon_file.is_some()
+                    || action.position.visible
+                    || action.position.path != "/")
+            {
+                return Err(format!(
+                    "single-use action {:?} must be a hidden root Custom action without an image",
+                    action.name
+                ));
+            }
             if let Some(icon) = &action.icon
                 && !ACTION_ICONS.iter().any(|(name, _)| name == icon)
             {
@@ -441,6 +456,8 @@ impl DataLocation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    /// Finished single-use runs kept in each app's independent history pool.
+    pub single_use_history: u32,
     /// Theme preference.
     pub theme: ThemePref,
     /// Theme used by every console output view.
@@ -472,6 +489,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            single_use_history: 50,
             theme: ThemePref::System,
             console_theme: ConsoleThemePref::Follow,
             autostart: false,
@@ -589,6 +607,22 @@ mod tests {
             Retention::Last { count: 5 }
         );
         assert_eq!(app.action("build").unwrap().when_running, WhenRunning::Ask);
+    }
+
+    #[test]
+    fn older_definitions_default_to_permanent_actions_and_wait_for_children() {
+        let action: ActionDef = serde_json::from_str(
+            r#"{"id":"old","name":"Old action","kind":"custom","retention":{"mode":"off"}}"#,
+        )
+        .unwrap();
+        assert!(!action.single_use && !action.persistent);
+        assert_eq!(action.child_processes, ChildProcesses::Wait);
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .single_use_history,
+            50
+        );
     }
 
     #[test]

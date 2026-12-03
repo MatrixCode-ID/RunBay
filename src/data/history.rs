@@ -71,6 +71,12 @@ pub struct RunRecord {
     pub run_id: String,
     /// Action id.
     pub action_id: String,
+    /// Records the action's temporary status even after its definition is removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_use: bool,
+    /// Name saved at launch for runs whose action may no longer exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_name: Option<String>,
     /// Start time with offset.
     pub start: DateTime<FixedOffset>,
     /// End time, absent while running.
@@ -170,14 +176,16 @@ impl History {
     }
 
     /// Replaces the record with the same run id (or appends it), then applies retention.
-    pub fn finish(&self, record: &RunRecord, app: &AppDef) -> Result<()> {
+    pub fn finish(&self, record: &RunRecord, app: &AppDef, single_use_limit: u32) -> Result<()> {
         let mut records = self.read()?;
         match records.iter_mut().find(|r| r.run_id == record.run_id) {
             Some(existing) => *existing = record.clone(),
             None => records.push(record.clone()),
         }
-        let records = self.retain(records, app);
-        self.write_all(&records)
+        let (kept, removed) = self.retain(records, app, single_use_limit);
+        self.write_all(&kept)?;
+        self.remove_logs(removed);
+        Ok(())
     }
 
     /// Changes `running` records whose run id is not in `live` to `stopped`.
@@ -201,22 +209,28 @@ impl History {
     }
 
     /// Applies the retention of every action of `app` to the index and logs on disk.
-    pub fn apply_retention(&self, app: &AppDef) -> Result<()> {
+    pub fn apply_retention(&self, app: &AppDef, single_use_limit: u32) -> Result<()> {
         let records = self.read()?;
-        let before = records.len();
-        let kept = self.retain(records, app);
-        if kept.len() != before {
+        let (kept, removed) = self.retain(records, app, single_use_limit);
+        if !removed.is_empty() {
             self.write_all(&kept)?;
+            self.remove_logs(removed);
         }
         Ok(())
     }
 
     /// Returns the records to keep and deletes the logs of the others. Running records are
     /// always kept; records of actions that no longer exist are dropped.
-    fn retain(&self, records: Vec<RunRecord>, app: &AppDef) -> Vec<RunRecord> {
+    fn retain(
+        &self,
+        records: Vec<RunRecord>,
+        app: &AppDef,
+        single_use_limit: u32,
+    ) -> (Vec<RunRecord>, Vec<RunRecord>) {
         let mut keep = vec![true; records.len()];
         for (i, r) in records.iter().enumerate() {
-            if app.action(&r.action_id).is_none() && r.status != RunStatus::Running {
+            if !r.single_use && app.action(&r.action_id).is_none() && r.status != RunStatus::Running
+            {
                 keep[i] = false;
             }
         }
@@ -224,7 +238,9 @@ impl History {
             let indices: Vec<usize> = records
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| r.action_id == action.id && r.status != RunStatus::Running)
+                .filter(|(_, r)| {
+                    !r.single_use && r.action_id == action.id && r.status != RunStatus::Running
+                })
                 .map(|(i, _)| i)
                 .collect();
             let limit = match action.retention {
@@ -240,21 +256,41 @@ impl History {
                 keep[i] = false;
             }
         }
+        let mut temporary: Vec<_> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.single_use && record.status != RunStatus::Running)
+            .map(|(i, _)| i)
+            .collect();
+        temporary.sort_by_key(|&i| records[i].start);
+        let excess = temporary
+            .len()
+            .saturating_sub(single_use_limit.clamp(1, 1000) as usize);
+        for &i in &temporary[..excess] {
+            keep[i] = false;
+        }
         let mut result = Vec::new();
+        let mut removed = Vec::new();
         for (r, keep) in records.into_iter().zip(keep) {
             if keep {
                 result.push(r);
             } else {
-                let path = self.dir.join(&r.log);
-                if let Err(e) = fs::remove_file(&path)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    log::warn!("cannot delete {}: {e}", path.display());
-                }
+                removed.push(r);
+            }
+        }
+        (result, removed)
+    }
+
+    fn remove_logs(&self, records: Vec<RunRecord>) {
+        for record in records {
+            let path = self.log_path(&record);
+            if let Err(error) = fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("cannot delete {}: {error}", path.display());
             }
         }
         self.remove_empty_month_folders();
-        result
     }
 
     fn remove_empty_month_folders(&self) {
@@ -287,6 +323,8 @@ mod tests {
             log: History::relative_log(&run_id, &start),
             run_id,
             action_id: action.into(),
+            single_use: false,
+            action_name: None,
             start,
             end: Some(start),
             exit_code: Some(0),
@@ -328,7 +366,7 @@ mod tests {
             .collect();
         write_logs(&h, &records);
         h.write_all(&records).unwrap();
-        h.apply_retention(&app).unwrap();
+        h.apply_retention(&app, 50).unwrap();
         let left = h.read().unwrap();
         assert_eq!(left.len(), 2);
         assert_eq!(left[0].run_id, records[2].run_id);
@@ -349,11 +387,40 @@ mod tests {
         records.extend((0..60).map(|m| record("build", m, RunStatus::Success)));
         records.push(record("run", 59, RunStatus::Running));
         h.write_all(&records).unwrap();
-        h.apply_retention(&app).unwrap();
+        h.apply_retention(&app, 50).unwrap();
         let left = h.read().unwrap();
         assert_eq!(left.iter().filter(|r| r.action_id == "build").count(), 60);
         // The running record survives even with retention off.
         assert_eq!(left.iter().filter(|r| r.action_id == "run").count(), 1);
+    }
+
+    #[test]
+    fn single_use_pool_keeps_newest_across_removed_and_reused_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::new(dir.path());
+        let mut app = AppDef::new("a", "A", &Settings::default());
+        app.action_mut("run").unwrap().retention = Retention::Off;
+        let mut records = vec![
+            record("vanished", 1, RunStatus::Failed),
+            record("run", 2, RunStatus::Success),
+            record("vanished", 3, RunStatus::Stopped),
+            record("run", 4, RunStatus::Success),
+            record("active", 5, RunStatus::Running),
+        ];
+        for i in [0, 1, 2, 4] {
+            records[i].single_use = true;
+            records[i].action_name = Some(format!("Single-use action {i}"));
+        }
+        write_logs(&history, &records);
+        history.write_all(&records).unwrap();
+        history.apply_retention(&app, 2).unwrap();
+        assert_eq!(
+            history.read().unwrap(),
+            [records[1].clone(), records[2].clone(), records[4].clone()]
+        );
+        assert!(!history.log_path(&records[0]).exists());
+        assert!(history.log_path(&records[1]).exists());
+        assert!(!history.log_path(&records[3]).exists());
     }
 
     #[test]
@@ -364,7 +431,7 @@ mod tests {
         let mut r = record("build", 1, RunStatus::Running);
         h.append(&r).unwrap();
         r.status = RunStatus::Failed;
-        h.finish(&r, &app).unwrap();
+        h.finish(&r, &app, 50).unwrap();
         let left = h.read().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].status, RunStatus::Failed);

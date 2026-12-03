@@ -249,6 +249,7 @@ pub fn run_row(info: &RunInfo, displayed: Option<&str>, tab: bool) -> RunRow {
         duration: final_duration(&info.start, info.end.as_ref()).into(),
         started: clock_seconds(&info.start),
         selected: displayed == Some(info.run_id.as_str()),
+        single_use: info.single_use,
     }
 }
 
@@ -256,7 +257,12 @@ pub fn run_row(info: &RunInfo, displayed: Option<&str>, tab: bool) -> RunRow {
 pub fn record_row(record: &RunRecord, action_name: &str, displayed: Option<&str>) -> RunRow {
     RunRow {
         run_id: record.run_id.clone().into(),
-        title: action_name.into(),
+        title: record
+            .action_name
+            .as_deref()
+            .filter(|_| record.single_use)
+            .unwrap_or(action_name)
+            .into(),
         status: record.status.as_str().into(),
         busy: false,
         agent: record.agent.clone().unwrap_or_default().into(),
@@ -264,6 +270,7 @@ pub fn record_row(record: &RunRecord, action_name: &str, displayed: Option<&str>
         duration: final_duration(&record.start, record.end.as_ref()).into(),
         started: clock_seconds(&record.start),
         selected: displayed == Some(record.run_id.as_str()),
+        single_use: record.single_use,
     }
 }
 

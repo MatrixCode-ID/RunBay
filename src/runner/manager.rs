@@ -1,7 +1,7 @@
 //! The run manager: starts runs on their own threads, tracks active and recent runs, and
 //! reports events to listeners.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::windows::io::AsRawHandle;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -75,6 +75,8 @@ pub struct RunInfo {
     pub phase: ActionKind,
     /// Use a steady lamp while a persistent Custom action runs.
     pub persistent: bool,
+    /// Whether the launch came from a single-use definition.
+    pub single_use: bool,
     /// Run id.
     pub run_id: String,
     /// Status.
@@ -105,6 +107,8 @@ impl RunInfo {
         RunRecord {
             run_id: self.run_id.clone(),
             action_id: self.action_id.clone(),
+            single_use: self.single_use,
+            action_name: Some(self.action_name.clone()),
             start: self.start,
             end: self.end,
             exit_code: self.exit_code,
@@ -277,6 +281,8 @@ pub struct RunRequest {
     pub decision: Option<WhenRunning>,
     /// Applies the GUI warning's answer even if the agent run finished meanwhile.
     pub override_rule: bool,
+    /// Authorizes the initial launch of a newly created single-use action.
+    pub single_use: bool,
 }
 
 impl RunRequest {
@@ -289,6 +295,7 @@ impl RunRequest {
             agent: None,
             decision: None,
             override_rule: false,
+            single_use: false,
         }
     }
 }
@@ -319,6 +326,7 @@ struct Inner {
     recent: Mutex<VecDeque<Run>>,
     listeners: Mutex<Vec<Listener>>,
     history_lock: Mutex<()>,
+    starts: Mutex<HashMap<String, Weak<Mutex<()>>>>,
 }
 
 /// Starts and tracks runs. Cheap to clone.
@@ -338,6 +346,7 @@ impl RunManager {
                 recent: Mutex::new(VecDeque::new()),
                 listeners: Mutex::new(Vec::new()),
                 history_lock: Mutex::new(()),
+                starts: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -354,6 +363,16 @@ impl RunManager {
             .store(limit.max(100), Ordering::Relaxed);
     }
 
+    /// Applies the current retention limits without racing history writes from active runs.
+    pub fn apply_history_retention(&self, app: &AppDef) -> Result<()> {
+        let _history = self.inner.history_lock.lock().unwrap();
+        let limit = self.inner.store.load_settings().single_use_history;
+        self.inner
+            .store
+            .history(&app.id)
+            .apply_retention(app, limit)
+    }
+
     /// Registers a listener called (on runner threads) for every event.
     pub fn subscribe(&self, listener: impl Fn(&RunEvent) + Send + Sync + 'static) {
         self.inner
@@ -365,15 +384,19 @@ impl RunManager {
 
     /// Repairs stale `running` history entries of every app and applies retention.
     pub fn startup_cleanup(&self) {
+        let single_use_limit = self.inner.store.load_settings().single_use_history;
         for app in self.inner.store.load_apps() {
-            if let LoadedApp::Ok(app) = app {
+            if let LoadedApp::Ok(mut app) = app {
                 let history = self.inner.store.history(&app.id);
                 let _guard = self.inner.history_lock.lock().unwrap();
                 if let Err(e) = history.fix_stale(&|id| self.find(id).is_some_and(|r| !r.is_done()))
                 {
                     log::warn!("cannot repair the history of {}: {e:#}", app.id);
                 }
-                if let Err(e) = history.apply_retention(&app) {
+                if let Err(e) = self.inner.store.remove_single_use(&mut app, None) {
+                    log::warn!("cannot remove temporary actions of {}: {e:#}", app.id);
+                }
+                if let Err(e) = history.apply_retention(&app, single_use_limit) {
                     log::warn!("cannot apply retention for {}: {e:#}", app.id);
                 }
             }
@@ -448,6 +471,8 @@ impl RunManager {
 
     /// Starts an action, applying its `whenRunning` rule.
     pub fn start(&self, request: RunRequest) -> Result<StartOutcome> {
+        let gate = self.start_gate(&request.app_id);
+        let _start = gate.lock().unwrap();
         let app = match self.inner.store.load_app(&request.app_id) {
             LoadedApp::Ok(app) => app,
             LoadedApp::Errored { error, .. } => {
@@ -463,6 +488,9 @@ impl RunManager {
                 format!("app \"{}\" has no action \"{}\"", app.id, request.action_id)
             })?
             .clone();
+        if action.single_use != request.single_use {
+            bail!("single-use actions are started only when they are created by run_once");
+        }
         let steps = self.steps(&app, &action)?;
 
         let active = self.active_for_app(&app.id);
@@ -501,6 +529,18 @@ impl RunManager {
         Ok(StartOutcome::Started(run))
     }
 
+    /// Serializes a start or app removal with other starts for the same app.
+    pub(crate) fn start_gate(&self, app_id: &str) -> Arc<Mutex<()>> {
+        let mut starts = self.inner.starts.lock().unwrap();
+        starts.retain(|_, gate| gate.strong_count() != 0);
+        if let Some(gate) = starts.get(app_id).and_then(Weak::upgrade) {
+            return gate;
+        }
+        let gate = Arc::new(Mutex::new(()));
+        starts.insert(app_id.into(), Arc::downgrade(&gate));
+        gate
+    }
+
     /// The scripts an action runs, in order.
     fn steps(&self, app: &AppDef, action: &ActionDef) -> Result<Vec<(String, PathBuf)>> {
         let script_of = |a: &ActionDef| -> Result<PathBuf> {
@@ -535,7 +575,7 @@ impl RunManager {
         let run_id = ids::run_id(now, &action.id);
         let start = now.fixed_offset().trunc_subsecs(0);
         let history = self.inner.store.history(&app.id);
-        let log_path = (action.retention != Retention::Off)
+        let log_path = (action.single_use || action.retention != Retention::Off)
             .then(|| history.dir().join(History::relative_log(&run_id, &start)));
         let info = RunInfo {
             app_id: app.id.clone(),
@@ -549,6 +589,7 @@ impl RunManager {
                 action.kind
             },
             persistent: action.persistent,
+            single_use: action.single_use,
             run_id,
             status: RunStatus::Running,
             source: request.source,
@@ -572,7 +613,20 @@ impl RunManager {
             done_cv: Condvar::new(),
         }));
 
-        if info.log_path.is_some() {
+        let (start, ready) = mpsc::channel();
+        let manager = self.clone();
+        let thread_run = run.clone();
+        let log_history = info.log_path.is_some();
+        std::thread::Builder::new()
+            .name("runbay-run".into())
+            .spawn(move || {
+                if ready.recv().is_ok() {
+                    manager.execute(thread_run, app, action, steps);
+                }
+            })
+            .context("cannot start the run thread")?;
+        if log_history {
+            let history = self.inner.store.history(&info.app_id);
             let _guard = self.inner.history_lock.lock().unwrap();
             if let Err(e) = history.append(&info.record(&history)) {
                 log::warn!("cannot record the run in the history: {e:#}");
@@ -580,13 +634,7 @@ impl RunManager {
         }
         self.inner.active.lock().unwrap().push(run.clone());
         self.emit(&RunEvent::Started(info));
-
-        let manager = self.clone();
-        let thread_run = run.clone();
-        std::thread::Builder::new()
-            .name("runbay-run".into())
-            .spawn(move || manager.execute(thread_run, app, action, steps))
-            .context("cannot start the run thread")?;
+        let _ = start.send(());
         Ok(run)
     }
 
@@ -626,12 +674,22 @@ impl RunManager {
         };
         if final_info.log_path.is_some() {
             let history = self.inner.store.history(&app.id);
+            let _app = self.inner.store.app_mutation();
             let _guard = self.inner.history_lock.lock().unwrap();
             // Retention follows the app as it is now; a deleted app has no history left.
-            if let LoadedApp::Ok(current) = self.inner.store.load_app(&app.id)
-                && let Err(e) = history.finish(&final_info.record(&history), &current)
-            {
-                log::warn!("cannot update the history: {e:#}");
+            if let LoadedApp::Ok(mut current) = self.inner.store.load_app(&app.id) {
+                if final_info.single_use
+                    && let Err(e) = self
+                        .inner
+                        .store
+                        .remove_single_use(&mut current, Some(&final_info.action_id))
+                {
+                    log::warn!("cannot remove the completed temporary action: {e:#}");
+                }
+                let limit = self.inner.store.load_settings().single_use_history;
+                if let Err(e) = history.finish(&final_info.record(&history), &current, limit) {
+                    log::warn!("cannot update the history: {e:#}");
+                }
             }
         }
 

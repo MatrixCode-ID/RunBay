@@ -38,16 +38,55 @@ impl LoadedApp {
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
+    app_mutations: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl Store {
     /// Opens (and creates) the data folder at `root`.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
-        let store = Self { root: root.into() };
+        let store = Self {
+            root: root.into(),
+            app_mutations: Default::default(),
+        };
         fs::create_dir_all(store.meta_dir())
             .with_context(|| format!("cannot create {}", store.meta_dir().display()))?;
         fs::create_dir_all(store.apps_dir())?;
         Ok(store)
+    }
+
+    /// Serializes app definition transactions shared by the editor, MCP, and the runner.
+    pub(crate) fn app_mutation(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.app_mutations.lock().unwrap()
+    }
+
+    /// Removes temporary actions and their script files after the definition is saved.
+    pub(crate) fn remove_single_use(
+        &self,
+        app: &mut AppDef,
+        action_id: Option<&str>,
+    ) -> Result<()> {
+        let mut updated = app.clone();
+        let removed: Vec<_> = updated
+            .actions
+            .items
+            .extract_if(.., |action| {
+                action.single_use && action_id.is_none_or(|id| id == action.id)
+            })
+            .collect();
+        if removed.is_empty() {
+            return Ok(());
+        }
+        self.save_app(&updated)?;
+        for action in removed {
+            if let Some(path) = self.script_path(app, &action.id)
+                && let Err(error) = fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("cannot remove temporary script {}: {error}", path.display());
+            }
+        }
+        *app = updated;
+        Ok(())
     }
 
     /// The default data folder: `data/` next to the executable.
@@ -123,7 +162,9 @@ impl Store {
     /// Loads settings; a missing file gives defaults, a corrupted one is logged and replaced
     /// by defaults in memory (the file is left untouched until the next save).
     pub fn load_settings(&self) -> Settings {
-        self.load_meta("settings.json")
+        let mut settings: Settings = self.load_meta("settings.json");
+        settings.single_use_history = settings.single_use_history.clamp(1, 1000);
+        settings
     }
 
     /// Saves settings.
@@ -352,6 +393,12 @@ impl Store {
         source: &Path,
         ext: &str,
     ) -> Result<()> {
+        if app
+            .action(action_id)
+            .is_some_and(|action| action.single_use)
+        {
+            bail!("single-use actions cannot have an image icon");
+        }
         let bytes =
             fs::read(source).with_context(|| format!("cannot read {}", source.display()))?;
         self.remove_action_icon(app, action_id);

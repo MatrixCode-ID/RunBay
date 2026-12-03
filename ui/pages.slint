@@ -29,6 +29,7 @@ export struct HistoryRow {
     time: string,
     duration: string,
     selected: bool,
+    single-use: bool,
 }
 
 export global EditorBridge {
@@ -39,6 +40,8 @@ export global EditorBridge {
     in-out property <int> folder-action-count;
     in-out property <int> child-processes-index;
     in-out property <bool> persistent;
+    in-out property <bool> single-use;
+    callback keep-single-use();
     in-out property <length> requested-tree-width: 256px;
     callback tree-select(string);
     callback tree-toggle(string);
@@ -108,6 +111,7 @@ export struct AgentConnection {
 }
 
 export global SettingsBridge {
+    in-out property <string> single-use-history;
     in-out property <[AgentConnection]> clients;
     in-out property <bool> clients-busy;
     in-out property <bool> connection-result-open;
@@ -475,6 +479,7 @@ export component EditorPage inherits Rectangle {
                             spacing: 8px;
                             Image {
                                 source: EditorBridge.action-has-image ? EditorBridge.action-image
+                                    : EditorBridge.single-use ? Icons.auto-delete
                                     : action-icon-index == 0
                                     ? Icons.default-action-icon(actions[selected-action].kind)
                                     : Icons.action-icon(EditorBridge.action-icon-names[action-icon-index]);
@@ -487,12 +492,13 @@ export component EditorPage inherits Rectangle {
                                 accessible-label: "Action icon";
                                 model: EditorBridge.action-icon-options;
                                 current-index <=> action-icon-index;
-                                enabled: !EditorBridge.action-has-image;
+                                enabled: !EditorBridge.action-has-image && !EditorBridge.single-use;
                                 horizontal-stretch: 1;
                             }
                             PillButton {
                                 text: "Image…";
                                 style: "tonal";
+                                enabled: !EditorBridge.single-use;
                                 clicked => { EditorBridge.choose-action-image(); }
                             }
                             if EditorBridge.action-has-image: PillButton {
@@ -570,6 +576,15 @@ export component EditorPage inherits Rectangle {
                             ToggleSwitch {
                                 accessible-label: "Show steady running indicator";
                                 checked <=> EditorBridge.persistent;
+                            }
+                        }
+                        if EditorBridge.single-use: HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Delete after its run"; horizontal-stretch: 1; }
+                            ToggleSwitch {
+                                accessible-label: "Delete after its run";
+                                checked: EditorBridge.single-use;
+                                toggled => { if !self.checked { EditorBridge.keep-single-use(); } }
                             }
                         }
                         FieldLabel { text: "History retention"; }
@@ -1136,7 +1151,7 @@ export component SettingsPage inherits Rectangle {
                                         }
                                         ListItem {
                                             first: false;
-                                            last: true;
+                                            last: false;
                                             label: "Custom";
                                             VerticalLayout {
                                                 spacing: 8px;
@@ -1165,6 +1180,17 @@ export component SettingsPage inherits Rectangle {
                                                         vertical-alignment: center;
                                                     }
                                                 }
+                                            }
+                                        }
+                                        ListItem {
+                                            last: true;
+                                            label: "Single-use runs kept per app";
+                                            hint: "Keep the newest 1–1000 runs";
+                                            TextField {
+                                                width: 80px;
+                                                text <=> SettingsBridge.single-use-history;
+                                                input-type: number;
+                                                edited => { root.changed(); }
                                             }
                                         }
                                     }
@@ -1412,6 +1438,15 @@ export component HistoryFlyout inherits Rectangle {
                         busy: row.busy;
                         agent: row.agent != "";
                         y: (parent.height - self.height) / 2;
+                    }
+                    if row.single-use: Image {
+                        source: Icons.auto-delete;
+                        colorize: Theme.on-surface-variant;
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        accessible-role: text;
+                        accessible-label: "Single-use action";
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;

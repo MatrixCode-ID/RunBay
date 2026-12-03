@@ -1,7 +1,6 @@
 # RunBay — Specification
 
-Status: **draft specification**, decisions as of 2026-10-24.
-No code yet; this document is the reference for the implementation plan.
+Status: **draft specification**, updated 2026-12-03.
 
 ## 1. Background
 
@@ -156,6 +155,7 @@ pointer, which always stays in the default folder next to the executable.
 | `visible` | Show the action on the card. Defaults to true. Folders summarize descendant visibility and retain their own flag when empty. |
 | `childProcesses` | `wait` (default), `terminate`, or `keep` (§5.1). |
 | `persistent` | Custom action uses the steady Run indicator when true. Defaults to false. |
+| `singleUse` | A hidden Custom action created by MCP `run_once`. Defaults to false. |
 | `icon` on an action | Optional Material Symbol: `build`, `play_arrow`, `rocket_launch`, `terminal`, `refresh`, `folder`, `folder_open`, `description`, `settings`, `desktop_windows`, `bubble_chart`, `code`, `integration_instructions`, `code_blocks`, `data_object` (generic editor/IDE symbols for actions such as opening a project in an IDE; brand logos are not bundled). Missing/null uses the action kind's default. Independent of the app image. |
 | `iconFile` on an action | Optional user-chosen image (png/ico/svg) stored as `actions/<action-id>.icon.<ext>` in the app folder. It replaces `icon` on every action button and menu, keeps its own colors, and is deleted with the action. Brand logos are never bundled; users pick their own (e.g. an editor logo). |
 | `whenRunning` | `ask`, `reject`, `restart`, `parallel` |
@@ -186,6 +186,9 @@ pointer, which always stays in the default folder next to the executable.
   app ID. Invalid definitions appear after valid ones, sorted by ID. Tied order
   values are repaired within the affected group and saved. A later app reorder
   takes precedence. Recoverable startup errors are logged.
+- A single-use action starts at the root and is hidden. It has no custom image.
+  RunBay removes its definition and script after that run, and removes stale
+  single-use actions during startup cleanup.
 
 ### 4.2 `history/index.jsonl`
 
@@ -196,6 +199,10 @@ One JSON line per run, appended to the end of the file:
 ```
 
 `source`: `ui` or `mcp`; `agent` is the MCP client name and is omitted for `ui`.
+
+Single-use records carry `singleUse: true` and the `actionName` at launch.
+Action History labels and filters them by that name, even if a permanent
+action later uses the same ID.
 
 `status`: `running`, `success`, `failed`, `stopped`, `skipped` (the run part of a
 build+run cancelled because the build failed). On startup, `running` entries
@@ -211,6 +218,11 @@ Retention is applied after each run finishes and on startup, per action:
 - `last` + `count` — keep the last `count` runs of that action; older logs and
   index lines are deleted (the index is rewritten atomically).
 - `forever` — no automatic cleanup.
+
+Single-use runs always write logs. Keep the newest finished records in one
+independent pool per app, even after deleting the action or reusing its ID.
+The pool is applied after runs finish and on startup. It defaults to 50
+and accepts 1–1000 in **Single-use runs kept per app**.
 
 A build+run is recorded as one run of the `buildRun` action (its log holds the
 build and run sections in order, with section markers). When the build fails, the
@@ -385,8 +397,8 @@ restored only after its native frame has been initialized.
   list. A line marks the insertion position, edge dragging scrolls the list,
   and dropping saves the order. A click or cancelled/outside drop leaves the
   order unchanged. *Move up* / *Move down* remain in the Full app menu; moving
-  between groups uses the editor. Each app shows its icon, name, badge, Build / Run / Build+Run
-  buttons for all configured actions. Below the app, its active/last runs are
+  between groups uses the editor. Each app shows its icon, name, badge, and
+  action bar. Below the app, its active/last runs are
   listed; selecting one shows its output in the Output panel.
 - Card header More buttons share a fixed trailing position; app names and agent
   chips elide to fit without shifting the status badge or More button.
@@ -442,8 +454,7 @@ The theme button cycles System → Light → Dark → System, sharing the saved
 application preference with Full. The minimum width accommodates all header
 controls even with a connected-agent indicator.
 
-- List of apps (icon, name, badge) with direct icons for all configured actions,
-  including custom actions. The same width-based overflow menu as Full is used.
+- The app list uses the same icon bar, More tree, and hidden-run chip as Full.
 - A Stop icon appears directly in each app row while it has active actions,
   stopping all active runs of that app without opening its output popup.
 - Action and Stop targets are 32 px square, shared with the Icon popup.
@@ -499,7 +510,8 @@ App editor dialog (from Full; Compact/Icon open Full for this):
   slashes and control characters, trims leading spaces before editing and
   trailing spaces on rename, and allows up to 64 characters.
 - Each eye toggles visibility. A folder's eye shows whether all, some, or none
-  of its actions are visible. Turning a folder off or on changes its descendants.
+  of its descendant actions and empty folders are visible. Turning a folder
+  off or on changes its descendants.
   Hidden actions remain runnable and appear in the editor. Deleting a nonempty
   folder confirms the count and requires its actions and any dependent active
   Build + Run to stop first.
@@ -508,6 +520,9 @@ App editor dialog (from Full; Compact/Icon open Full for this):
   descendants and cannot move into themselves. A session splitter resizes the
   tree. Arrow keys navigate and expand/collapse; Enter runs an action or toggles
   a folder, and Space toggles visibility in the editor.
+- The tree marks single-use actions with the `auto_delete` symbol. Turn off
+  **Delete after its run** during the run to keep the action as a normal hidden
+  Custom action. The image picker is disabled for single-use actions.
 - A simple script editor (monospace, no highlighting) with an **Open in external
   editor** button (Windows `.ps1` association). Scripts are saved to
   `actions/<action-id>.ps1`. *Open in external editor* writes the current script
@@ -523,8 +538,9 @@ App editor dialog (from Full; Compact/Icon open Full for this):
 Settings has a persistent Back button and category navigation: Appearance,
 Startup & data, Action defaults, Updates, and Agents. Each setting keeps its
 label, explanation, and controls together. The header explains that changes are
-saved automatically. Action defaults explicitly apply only to newly created
-actions; existing actions are edited in the app editor.
+saved automatically. Default when-running and per-action retention values apply
+to newly created actions. Use the editor to change an existing action. The
+single-use history limit applies to each app's history pool.
 
 The page heading is title-large; category headings are title-medium. Content is
 left-aligned in a column no wider than 720 px. Navigation uses 48 px pill
@@ -544,7 +560,7 @@ Groups by category:
   Compact/Icon always-on-top), Taskbar (Full/Compact), Output (line limit).
 - Startup & data: Startup (Load with Windows), Data (custom folder and chooser).
 - Action defaults: Running (when still running), History retention (Build, Run,
-  Build + Run, Custom).
+  Build + Run, Custom, single-use runs kept per app).
 - Updates: Automatic updates (switch with status hint), Manual check (separate
   item with a tonal Check now button).
 - Agents: Connect (Claude Code, Claude Desktop, Codex), MCP access (selector and
@@ -592,6 +608,7 @@ in sync with this button.
 | Taskbar icon (Full / Compact) | On / On; saved as `taskbarFull` / `taskbarCompact` |
 | On-screen output line limit | 10,000 |
 | Default retention for new actions | as in §2 |
+| Single-use runs kept per app | 50, adjustable from 1 to 1000 |
 | Default `whenRunning` for new actions | Ask |
 | Auto update | On |
 | MCP access (Off / Ask first / Unrestricted) | Ask first |
@@ -980,6 +997,7 @@ Run (confirmation in *Ask first*):
 | Tool | Purpose |
 | --- | --- |
 | `run_action` | Start an action. `wait` (default `false`): `true` waits for the run to end, up to `timeout_seconds` (default 600), and returns status, exit code, duration, and the last `tail` lines (default 200); `false` returns the `run_id` at once. When the run outlives the timeout it keeps running and the result says so. |
+| `run_once` | Create and immediately run a hidden single-use action from `app_id`, `name`, and `script`. Optional `working_directory` and `env` are inherited when omitted. The conflict rule comes from Action defaults. `wait`, `timeout_seconds`, `tail`, and `if_running` work as in `run_action`. |
 | `wait_run` | Wait for a started run, with the same result as `run_action` with `wait: true`. Waiting changes nothing, so it is never confirmed |
 | `stop_run` | Stop a run (whole process tree) |
 
@@ -993,6 +1011,11 @@ output lines when the agent supplied a progress token.
 
 Tool results are returned both as JSON text content and as `structuredContent`;
 failures are tool results with `isError: true` and a message for the agent.
+
+In *Ask first*, one confirmation shows the `run_once` script and covers launch.
+A rejected start discards the temporary action and script. Finished runs retain
+their history and output. `list_apps` and `get_app` expose `singleUse` on actions.
+`get_run` and `list_runs` expose `singleUse` and `actionName`.
 
 Edit apps (confirmation in *Ask first*):
 
@@ -1015,6 +1038,10 @@ actions remain runnable by ID; folders and separators cannot run.
 For a runnable action, `set_action` also accepts `child_processes` and, for
 Custom actions, `persistent`. The MCP help topic `groups` shows examples.
 
+`set_action` rejects `singleUse`. Use the editor to keep a single-use action.
+`set_action_icon` rejects image changes for single-use actions.
+Use `stop_run` to end a single-use run and let RunBay remove the action.
+
 Edit settings (confirmation in *Ask first*):
 
 | Tool | Purpose |
@@ -1032,6 +1059,9 @@ Edit settings (confirmation in *Ask first*):
 - **Action tree**: active action rows keep their running and agent markers, and
   folder rows reflect descendant runs. The hidden-run chip includes agents in
   its tooltip and opens the latest hidden or grouped run.
+- **Single-use marker**: output tabs, the editor, hidden-run tooltip rows, and
+  Action History mark single-use runs with `auto_delete`. The launch snackbar
+  has no Undo, and automatic deletion is silent.
 - **History**: every run records `source` (`ui` or `mcp`) and, for MCP, the
   agent name; Action History can filter by source.
 - **Connection indicator**: while at least one agent is connected, the tray icon

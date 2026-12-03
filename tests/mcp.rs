@@ -798,3 +798,149 @@ fn action_tree_tools_keep_hidden_actions_runnable() {
     assert_eq!(app["actions"].as_array().unwrap().len(), 3);
     assert!(!client.call("help", json!({"topic":"groups"})).0);
 }
+
+#[test]
+fn single_use_run_removes_definition_and_keeps_named_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    assert!(!client.call("create_app", json!({"name":"Once"})).0);
+    let (error, result) = client.call("run_once", json!({
+        "app_id":"once","name":"Temporary Check","script":"Write-Output 'one time'; exit 13","wait":true
+    }));
+    assert!(!error, "{result}");
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["exit_code"], 13);
+    let id = result["run_id"].clone();
+    let (_, app) = client.call("get_app", json!({"app_id":"once"}));
+    assert_eq!(app["actions"].as_array().unwrap().len(), 3);
+    assert!(!data.join("apps/once/actions/temporary-check.ps1").exists());
+    assert!(!client.call("set_action", json!({"app_id":"once","action_id":"temporary-check","name":"Permanent Check","retention":{"mode":"off"},"script":"Write-Output permanent"})).0);
+    assert!(
+        client
+            .call(
+                "set_action",
+                json!({"app_id":"once","action_id":"temporary-check","singleUse":true})
+            )
+            .0
+    );
+    assert!(!client.call("help", json!({"topic":"single-use"})).0);
+    drop(client);
+    drop(instance);
+    let _instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    let (error, record) = client.call("get_run", json!({"run_id":id}));
+    assert!(!error, "{record}");
+    assert_eq!(record["singleUse"], true);
+    assert_eq!(record["actionName"], "Temporary Check");
+    let (_, output) = client.call("read_output", json!({"run_id":id}));
+    assert!(
+        output["lines"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("one time"))
+    );
+}
+
+#[test]
+fn rejected_single_use_start_cleans_up_and_active_action_rejects_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    assert!(!client.call("create_app", json!({"name":"Once"})).0);
+    let (error, started) = client.call(
+        "run_once",
+        json!({
+            "app_id":"once","name":"Active","script":"Start-Sleep 30"
+        }),
+    );
+    assert!(!error, "{started}");
+    let (_, app) = client.call("get_app", json!({"app_id":"once"}));
+    assert!(
+        app["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "active"
+                && entry["singleUse"] == true
+                && entry["visible"] == false)
+    );
+    let (error, response) = client.call(
+        "set_action_icon",
+        json!({"app_id":"once","action_id":"active"}),
+    );
+    assert!(error && response.as_str().unwrap().contains("single-use"));
+    let (error, response) = client.call(
+        "run_once",
+        json!({"app_id":"once","name":"Rejected","script":"Write-Output rejected"}),
+    );
+    assert!(error && response.as_str().unwrap().contains("if_running"));
+    assert!(!data.join("apps/once/actions/rejected.ps1").exists());
+    let (_, app) = client.call("get_app", json!({"app_id":"once"}));
+    assert!(
+        app["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["id"] != "rejected")
+    );
+    assert!(
+        !client
+            .call("stop_run", json!({"run_id":started["run_id"]}))
+            .0
+    );
+}
+
+#[test]
+fn single_use_confirmation_contains_the_script_and_denial_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "askFirst");
+    let mut client = Client::connect(&data);
+    let script = "Write-Output 'confirm this script'";
+    let (error, message) = client.call(
+        "run_once",
+        json!({"app_id":"missing","name":"Confirm","script":script}),
+    );
+    let message = message.as_str().unwrap();
+    assert!(error && message.contains("denied") && message.contains(script));
+    assert_eq!(std::fs::read_dir(data.join("apps")).unwrap().count(), 0);
+}
+
+#[test]
+fn concurrent_single_use_starts_enforce_the_same_app_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    assert!(!client.call("create_app", json!({"name":"Concurrent"})).0);
+    assert!(
+        !client
+            .call("update_settings", json!({"default_when_running":"reject"}))
+            .0
+    );
+    let together = std::sync::Barrier::new(2);
+    let mut second = Client::connect(&data);
+    let start = |client: &mut Client| {
+        together.wait();
+        client.call(
+            "run_once",
+            json!({"app_id":"concurrent","name":"Same script","script":"Start-Sleep 30"}),
+        )
+    };
+    let (first, other) = std::thread::scope(|scope| {
+        let task = scope.spawn(|| start(&mut second));
+        let first = start(&mut client);
+        (first, task.join().unwrap())
+    });
+    assert_ne!(
+        first.0, other.0,
+        "exactly one start must be rejected: {first:?}, {other:?}"
+    );
+    let run = if first.0 { other.1 } else { first.1 };
+    assert!(!client.call("stop_run", json!({"run_id":run["run_id"]})).0);
+    let (_, app) = client.call("get_app", json!({"app_id":"concurrent"}));
+    assert_eq!(app["actions"].as_array().unwrap().len(), 3);
+}
