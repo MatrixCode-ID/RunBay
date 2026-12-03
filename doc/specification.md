@@ -128,10 +128,13 @@ pointer, which always stays in the default folder next to the executable.
       "id": "run",
       "name": "Run",
       "kind": "run",
+      "path": "/Debug",
       "script": "actions/run.ps1",
       "whenRunning": "ask",
       "retention": { "mode": "last", "count": 5 }
     },
+    { "type": "folder", "path": "/Debug", "index": 30, "visible": true },
+    { "type": "separator", "path": "/", "index": 40 },
     {
       "id": "build-run",
       "name": "Build + Run",
@@ -147,6 +150,12 @@ pointer, which always stays in the default folder next to the executable.
 | --- | --- |
 | `shell` | `auto` (pwsh → powershell), `pwsh`, `powershell` |
 | `kind` | `build`, `run`, `buildRun`, `custom` |
+| `type` | `action` (default), `folder`, or `separator`. Only actions have a `kind`. |
+| `path` | Parent path for actions and separators, full path for folders. Defaults to `/`. |
+| `index` | Sibling order. Missing values use the file position multiplied by 10. |
+| `visible` | Show the action on the card. Defaults to true. Folders summarize descendant visibility and retain their own flag when empty. |
+| `childProcesses` | `wait` (default), `terminate`, or `keep` (§5.1). |
+| `persistent` | Custom action uses the steady Run indicator when true. Defaults to false. |
 | `icon` on an action | Optional Material Symbol: `build`, `play_arrow`, `rocket_launch`, `terminal`, `refresh`, `folder`, `folder_open`, `description`, `settings`, `desktop_windows`, `bubble_chart`, `code`, `integration_instructions`, `code_blocks`, `data_object` (generic editor/IDE symbols for actions such as opening a project in an IDE; brand logos are not bundled). Missing/null uses the action kind's default. Independent of the app image. |
 | `iconFile` on an action | Optional user-chosen image (png/ico/svg) stored as `actions/<action-id>.icon.<ext>` in the app folder. It replaces `icon` on every action button and menu, keeps its own colors, and is deleted with the action. Brand logos are never bundled; users pick their own (e.g. an editor logo). |
 | `whenRunning` | `ask`, `reject`, `restart`, `parallel` |
@@ -164,6 +173,19 @@ pointer, which always stays in the default folder next to the executable.
   missing; an MCP attempt reports the missing dependency. Active actions and
   dependencies of an active Build + Run must be stopped before removal.
 - `build`/`run` may be left without a script; their buttons are then disabled.
+- Action paths start with `/` and are case-sensitive. Each segment has 1–64
+  characters, with no slash, backslash, control character, leading or trailing
+  space, or dot-only segment `.` or `..`. Folder paths imply any missing
+  ancestors. A folder implied by an action takes its first descendant action's
+  index. Explicit empty folders remain until removed. Invalid entry paths are
+  repaired to the root where usable and shown with a warning.
+- Sibling indices must be unique. Duplicate indices in a hand-edited definition
+  use file order to break ties and are renumbered on save. Editor drag reordering
+  assigns indices in increments of 10.
+- At startup, valid apps sort by saved order, then by case-insensitive name and
+  app ID. Invalid definitions appear after valid ones, sorted by ID. Tied order
+  values are repaired within the affected group and saved. A later app reorder
+  takes precedence. Recoverable startup errors are logged.
 
 ### 4.2 `history/index.jsonl`
 
@@ -218,13 +240,14 @@ future separate record of the skipped part.
 - Every run is placed in a **Windows Job Object**
   (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so **Stop** ends the whole process tree
   (e.g. `dotnet build` with its children, or the application being run).
-- A run lasts until **every process of its tree** has exited, not only the
-  PowerShell process: a run script that starts the application (e.g. with
-  `Start-Process`) stays *running* while the application lives, so `whenRunning`
-  and Stop apply to it. The exit code is still the one of the script.
-- Build scripts must let their worker processes exit when the build finishes.
-  For .NET actions, use `dotnet build --disable-build-servers` to avoid persistent
-  compiler/MSBuild servers keeping an otherwise completed build marked *running*.
+- Each action chooses what happens when its PowerShell script exits. **Wait for
+  all processes** keeps the run active while managed children live. **Terminate
+  child processes** stops remaining managed children and ends the run. **Keep
+  child processes running** ends the run and releases remaining managed children;
+  output capture ends after the queued script output is read. Every policy
+  reports the script's exit code. Build + Run applies its policy to each step.
+- Stop terminates the current managed process tree. Processes started outside
+  the job and children released by a completed run remain available for reuse.
 - No console window is shown (`CREATE_NO_WINDOW`).
 - Output is decoded as UTF-8; RunBay sets `[Console]::OutputEncoding` to UTF-8
   through a startup argument so pwsh and 5.1 output is consistent.
@@ -244,6 +267,10 @@ Checked when an action is triggered while the same app still has an active run:
 | `parallel` | Starts immediately alongside the active runs |
 
 Different apps may always run in parallel.
+
+If the user starts an action while an agent-started run is active in the same
+app, RunBay shows a warning with **Stop and run**, **Run in parallel**, and
+**Cancel**. That decision overrides the selected action's saved rule.
 
 ### 5.3 On-screen output
 
@@ -298,8 +325,8 @@ Different apps may always run in parallel.
 
 ### 5.4 Status badges
 
-Each active Build or Custom action shows a spinner. An active Run action shows
-a steady green lamp while the application is alive, with no looping animation.
+Each active Build or regular Custom action shows a spinner. The Run action
+and persistent Custom actions show a steady green lamp while active.
 Build + Run shows a spinner during its Build step and switches to the steady
 lamp only after a successful build enters its Run step. A failed build never
 lights the Run lamp.
@@ -368,11 +395,16 @@ restored only after its native frame has been initialized.
 - Action controls use consistently sized, centered icon-only buttons with action
   name tooltips (32 px square in Full, Compact, and Icon). More is a 32 px
   circular icon button; it never stretches to fill the card header.
-- Standard and custom actions share the same direct icon bar, in configured
-  order. Deleted actions leave no placeholder buttons. When the available width
-  cannot fit every action, reserve a three-dot More button and put only the
-  actions that do not fit in that menu. Resizing recalculates the visible set.
-  Action icons, enabled state, running state, and agent markers are preserved.
+- The action bar shows visible root actions in sibling order and root
+  separators as 1 px vertical rules in 8 px slots. More opens the scrollable
+  action tree with overflow root actions followed by folders. It is available
+  whenever there is an overflow or a folder with a visible action. A name
+  filter appears for more than 15 visible entries; matches retain their folders.
+  Expansion is shared with the editor and saved in `expandedFolders` in
+  `window-state.json`, keyed by app ID. This applies in Full, Compact, and Icon.
+- The chip beside Stop counts active hidden or grouped actions. Its tooltip
+  includes action and agent names. Clicking it opens the newest listed run's
+  output. It uses the tertiary color when any listed run came from an agent.
 - While an app has active actions, its card shows a Stop icon that stops all of
   that app's active process trees, including parallel actions.
 - **Panel splitter**: an 8 px draggable divider between Navigation and Output
@@ -459,9 +491,23 @@ App editor dialog (from Full; Compact/Icon open Full for this):
 - Action list: name, action icon (Material Symbols picker with preview and a
   Default for action choice, plus **Image…** / **Remove image** for a custom
   png/ico/svg that replaces the symbol), script, working directory/env override, `whenRunning`,
-  retention. Any action can be removed; Add action offers missing Build, Run,
-  and Build + Run roles plus Custom action. Custom actions can be reordered.
-  An empty app shows an Add action explanation instead of action fields.
+  retention, child process policy, and the persistent indicator for Custom
+  actions. Add action offers missing standard roles plus Custom action.
+- The action editor uses the same tree as More. Add group folder nests inside
+  the selected folder; Add separator inserts after the selected entry. Use the
+  folder's name field to rename it and its descendants. The field filters
+  slashes and control characters, trims leading spaces before editing and
+  trailing spaces on rename, and allows up to 64 characters.
+- Each eye toggles visibility. A folder's eye shows whether all, some, or none
+  of its actions are visible. Turning a folder off or on changes its descendants.
+  Hidden actions remain runnable and appear in the editor. Deleting a nonempty
+  folder confirms the count and requires its actions and any dependent active
+  Build + Run to stop first.
+- Drag a row icon or separator to insert between entries or into a folder.
+  Escape cancels, and edge dragging scrolls the tree. Folders travel with their
+  descendants and cannot move into themselves. A session splitter resizes the
+  tree. Arrow keys navigate and expand/collapse; Enter runs an action or toggles
+  a folder, and Space toggles visibility in the editor.
 - A simple script editor (monospace, no highlighting) with an **Open in external
   editor** button (Windows `.ps1` association). Scripts are saved to
   `actions/<action-id>.ps1`. *Open in external editor* writes the current script
@@ -483,7 +529,7 @@ actions; existing actions are edited in the app editor.
 The page heading is title-large; category headings are title-medium. Content is
 left-aligned in a column no wider than 720 px. Navigation uses 48 px pill
 indicators; Tab traverses controls and Up/Down selects adjacent categories.
-Categories and editor action rows select on the first mouse click without
+Categories select on the first mouse click without
 acquiring keyboard focus. Repeated Up/Down presses in the editor retain focus
 and scroll the selected action into view.
 Each titled group is an Expressive segmented list: 2 px gaps, 16 px outer
@@ -640,6 +686,10 @@ overload rendering.
 - Selection dropdowns in Settings, the app editor, and History filters, plus
   app action, Add action, overflow, and floating-icon menus share the standard
   vertical menu from [Material 3 Expressive menus](https://m3.material.io/components/menus/specs).
+  The action tree uses 36 px rows with 20 px indentation and icon slots,
+  case-sensitive folder paths, and 1 px separators in 9 px rows. Status icons
+  sit on the row centerline with the label and leading icon. The editor keeps
+  a fixed trailing eye column, revealing a visible eye on hover or focus.
   Surfaces use surface-container-low, 16 px outer corners and elevation; items
   have 48 px targets, 2 px gaps/insets, 12 px horizontal padding, 20 px icons,
   and label-large text (14 px, weight 500). Selected entries use
@@ -954,7 +1004,16 @@ Edit apps (confirmation in *Ask first*):
 | `set_app_icon` | Copy an image file (png/ico/svg) as the app icon |
 | `set_action_icon` | Copy an image file (png/ico/svg) as an action's custom icon (`iconFile`); an empty or missing `path` removes it |
 | `set_action` | Create or update an action, including its Material Symbol `icon` (null resets to default), script, working directory, env, `whenRunning`, and retention. `kind` can restore a missing `build`, `run`, or `buildRun` role; without `kind`, reserved new ids `build` / `run` / `build-run` restore that role, while other new ids create custom actions. Existing kinds cannot change, and duplicate standard roles are rejected. |
-| `delete_action` | Remove any action, including a standard role, once the action and any dependent Build + Run have stopped |
+| `delete_action` | Remove an action by `action_id`, a folder and its contents by `folder_path`, or a separator by `separator_path` and `index`. Active actions and any dependent Build + Run must stop first. |
+
+`list_apps` includes `path` and `visible` on runnable actions. `get_app`
+returns all typed action entries. `set_action` accepts `type`, `path`,
+`index`, and `visible`. Use `new_path` with a folder to rename or move it.
+Sibling index collisions name the conflicting entry. Standard roles and hidden
+actions remain runnable by ID; folders and separators cannot run.
+
+For a runnable action, `set_action` also accepts `child_processes` and, for
+Custom actions, `persistent`. The MCP help topic `groups` shows examples.
 
 Edit settings (confirmation in *Ask first*):
 
@@ -970,6 +1029,9 @@ Edit settings (confirmation in *Ask first*):
   press animation as if pressed.
 - **Agent chip**: app cards, output tabs, and Action History entries of agent
   runs show a chip **"by <agent name>"**.
+- **Action tree**: active action rows keep their running and agent markers, and
+  folder rows reflect descendant runs. The hidden-run chip includes agents in
+  its tooltip and opens the latest hidden or grouped run.
 - **History**: every run records `source` (`ui` or `mcp`) and, for MCP, the
   agent name; Action History can filter by source.
 - **Connection indicator**: while at least one agent is connected, the tray icon

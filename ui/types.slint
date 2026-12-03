@@ -35,6 +35,20 @@ export struct ActionButton {
     busy: bool,
     // The active run was started by an agent.
     agent: bool,
+    // Separators consume a narrow slot on the card.
+    bar-offset: int,
+}
+
+export struct ActionTreeRow {
+    key: string,
+    depth: int,
+    entry-type: string,
+    action: ActionButton,
+    expanded: bool,
+    shown: bool,
+    eye: string,
+    count: int,
+    top-level: bool,
 }
 
 // A run listed below its app in the navigation, or in a tab strip.
@@ -90,8 +104,22 @@ export struct AppRow {
     status-detail: string,
     agent: string,
     error: string,
+    warning: string,
     actions: [ActionButton],
+    tree: [ActionTreeRow],
+    bar-width: int,
+    visible-folders: bool,
+    visible-entries: int,
+    hidden-count: int,
+    hidden-agent: bool,
+    hidden-tooltip: string,
+    hidden-run: string,
     runs: [RunRow],
+}
+
+export global ActionTreeBridge {
+    callback toggle(string, string);
+    callback filter(string, string);
 }
 
 // Shared state for icon-only reordering inside an app list.

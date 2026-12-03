@@ -241,19 +241,20 @@ impl Controller {
     }
 
     /// Shows the output of an app's last run in the popup.
-    fn open_output(&self, app_id: &str) {
-        let run_id = self
-            .manager
-            .last_for_app(app_id)
-            .map(|r| r.id())
-            .or_else(|| {
-                self.state
-                    .borrow()
-                    .history
-                    .get(app_id)
-                    .and_then(|h| h.last())
-                    .map(|r| r.run_id.clone())
-            });
+    fn open_output(&self, app_id: &str, run: &str) {
+        let run_id = (!run.is_empty()).then(|| run.to_owned()).or_else(|| {
+            self.manager
+                .last_for_app(app_id)
+                .map(|r| r.id())
+                .or_else(|| {
+                    self.state
+                        .borrow()
+                        .history
+                        .get(app_id)
+                        .and_then(|h| h.last())
+                        .map(|r| r.run_id.clone())
+                })
+        });
         let limit = self.settings.read().unwrap().output_line_limit.max(100) as usize;
         let (first, lines): (u64, Vec<OutputLine>) = match &run_id {
             Some(id) => match self.manager.find(id) {
@@ -541,9 +542,9 @@ impl Controller {
                 }
             });
             let weak = Rc::downgrade(self);
-            g.on_open_output(move |app| {
+            g.on_open_output(move |app, run| {
                 if let Some(c) = weak.upgrade() {
-                    c.open_output(&app);
+                    c.open_output(&app, &run);
                 }
             });
             let weak = Rc::downgrade(self);

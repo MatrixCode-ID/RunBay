@@ -2,7 +2,7 @@
 
 - **Date:** 2026-10-25
 - **Updated:** 2026-12-03 — selected as the focus plan and expanded to include four reported issues (§8).
-- **Status:** Part A final review passed; Parts B/C and the four reported issues are in execution.
+- **Status:** Parts A and B verified, including the four reported issues. Part C is in execution.
 - **Ideas:** [mcp-always-connected](../../doc/ideas/mcp-always-connected.md),
   [action-groups](../../doc/ideas/action-groups.md),
   [single-use-actions](../../doc/ideas/single-use-actions.md)
@@ -166,6 +166,26 @@ consistently with the plan and record them in the execution report (§7).
   replay I/O. The bridge checks the replay response envelope before forwarding
   buffered requests. The overview's setup workflow now runs the configured
   action. Real client registration and visual update checks remain in §6.
+
+### Part B — action groups and reported issues (2026-12-03)
+
+- Implemented typed action entries, the shared editor and More trees, drag
+  reordering, visibility, expansion, hidden-run output, MCP tree tools and
+  help, and the active-agent warning.
+- Offscreen snapshots from RunBay `20261203-090804-check-1bc0` show the
+  grouped action spinner aligned with its label and leading icon in Full,
+  Compact, and Icon. The suite also exercises root overflow and keyboard
+  navigation. Earlier runs found editor focus loss and a clipped popup row.
+- An integration run found that the stream server could dispatch a first tool
+  call before the initialized notification registered its session. Registration
+  now completes before the initialize response; resumed streams send the
+  tool-list change notification once.
+- Formatting, verbose Clippy, and 112 tests passed in
+  `20261203-090804-check-1bc0`. The startup regression covers corrupt
+  definitions, name-ordered ties, persisted repair, and later saved ordering.
+  Runner tests cover the three child process policies, script exit codes,
+  Stop and process ownership, and the persistent Custom lamp. Both regular
+  Custom and persistent Custom status clear after the run stops.
 
 ### Part A — implementation snapshot committed, checks passed, final review pending (2026-10-27)
 

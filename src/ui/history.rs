@@ -47,6 +47,7 @@ impl Controller {
                     app.id.clone(),
                     app.name.clone(),
                     app.actions
+                        .items
                         .iter()
                         .map(|x| (x.id.clone(), x.name.clone()))
                         .collect(),

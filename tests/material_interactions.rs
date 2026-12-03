@@ -3,7 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use runbay::{ActionButton, AppRow, HistoryBridge, HistoryRow, MainWindow, SettingsBridge, Theme};
+use runbay::{
+    ActionButton, ActionTreeBridge, ActionTreeRow, AppRow, CompactWindow, HistoryBridge,
+    HistoryRow, IconPopup, MainWindow, MiniBridge, SettingsBridge, Theme,
+};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
@@ -66,6 +69,149 @@ fn key(window: &MinimalSoftwareWindow, key: slint::platform::Key) {
     let text: slint::SharedString = key.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+#[test]
+fn grouped_more_centers_the_busy_indicator_in_all_modes() {
+    struct Windows(Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>);
+    impl Platform for Windows {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            self.0.borrow_mut().push(window.clone());
+            Ok(window)
+        }
+    }
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(Windows(windows.clone()))).unwrap();
+    let full = MainWindow::new().unwrap();
+    let compact = CompactWindow::new().unwrap();
+    let popup = IconPopup::new().unwrap();
+    full.invoke_set_theme(1);
+    compact.invoke_set_theme(1);
+    popup.invoke_set_theme(1);
+    let app = AppRow {
+        id: "tree".into(),
+        name: "Explorer".into(),
+        initial: "E".into(),
+        visible_folders: true,
+        visible_entries: 2,
+        tree: ModelRc::new(VecModel::from(vec![
+            ActionTreeRow {
+                key: "f:/Checks".into(),
+                entry_type: "folder".into(),
+                top_level: true,
+                shown: true,
+                expanded: true,
+                count: 1,
+                action: ActionButton {
+                    name: "Checks".into(),
+                    ..ActionButton::default()
+                },
+                ..ActionTreeRow::default()
+            },
+            ActionTreeRow {
+                key: "a:verify".into(),
+                entry_type: "action".into(),
+                depth: 1,
+                shown: true,
+                action: ActionButton {
+                    id: "verify".into(),
+                    name: "Verification".into(),
+                    icon_name: "build".into(),
+                    status: "running".into(),
+                    enabled: true,
+                    busy: true,
+                    ..ActionButton::default()
+                },
+                ..ActionTreeRow::default()
+            },
+        ])),
+        ..AppRow::default()
+    };
+    let apps = ModelRc::new(VecModel::from(vec![app]));
+    full.set_apps(apps.clone());
+    compact.global::<MiniBridge>().set_apps(apps.clone());
+    popup.global::<MiniBridge>().set_apps(apps);
+    for (i, (name, bridge, theme, width, height, candidate_x, candidate_y)) in [
+        (
+            "full",
+            full.global::<ActionTreeBridge>(),
+            full.global::<Theme>(),
+            1100,
+            736,
+            275,
+            208,
+        ),
+        (
+            "compact",
+            compact.global::<ActionTreeBridge>(),
+            compact.global::<Theme>(),
+            360,
+            420,
+            290,
+            80,
+        ),
+        (
+            "icon",
+            popup.global::<ActionTreeBridge>(),
+            popup.global::<Theme>(),
+            320,
+            420,
+            240,
+            46,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match name {
+            "full" => full.show().unwrap(),
+            "compact" => compact.show().unwrap(),
+            _ => popup.show().unwrap(),
+        }
+        let window = windows.borrow()[i].clone();
+        window.set_size(PhysicalSize::new(width, height));
+        let did_open = Rc::new(Cell::new(None));
+        let opened = did_open.clone();
+        bridge.on_filter(move |_, _| opened.set(Some(true)));
+        render(&window);
+        let mut anchor = None;
+        'find: for y in ((candidate_y - 16)..=candidate_y + 16).step_by(4) {
+            for x in ((candidate_x - 24)..=candidate_x + 24).step_by(4) {
+                click(&window, x as f32, y as f32);
+                if did_open.get().is_some() {
+                    anchor = Some(y as usize);
+                    break 'find;
+                }
+            }
+        }
+        let y =
+            anchor.unwrap_or_else(|| panic!("the {name} More button must open the action tree"));
+        let pixels = snapshot(&window, &format!("more-tree-{name}"));
+        let target = theme.get_primary();
+        let spinner: Vec<_> = ((y + 40)..(y + 90))
+            .filter(|row| {
+                (40..width as usize).any(|x| {
+                    let pixel = pixels[row * 1100 + x];
+                    (pixel.r, pixel.g, pixel.b) == (target.red(), target.green(), target.blue())
+                })
+            })
+            .collect();
+        assert!(
+            !spinner.is_empty(),
+            "{name} More shows the busy icon in the action row"
+        );
+        let middle = (spinner[0] + spinner[spinner.len() - 1]) as f32 / 2.0;
+        assert!(
+            middle >= (y + 43) as f32 && middle <= (y + 88) as f32,
+            "{name} spinner is centered in the action row"
+        );
+        match name {
+            "full" => full.hide().unwrap(),
+            "compact" => compact.hide().unwrap(),
+            _ => popup.hide().unwrap(),
+        }
+    }
 }
 
 #[test]
@@ -228,20 +374,36 @@ fn chips_keep_filter_indices_and_history_rows_support_keyboard_selection() {
 
     full.set_history_open(false);
     full.invoke_set_theme(1);
+    let actions = (0..10)
+        .map(|i| ActionButton {
+            id: format!("action-{i}").into(),
+            name: format!("Action {i}").into(),
+            enabled: i != 9,
+            bar_offset: i * 36,
+            ..ActionButton::default()
+        })
+        .collect::<Vec<_>>();
     full.set_apps(ModelRc::new(VecModel::from(vec![AppRow {
         id: "preview".into(),
         name: "Preview application".into(),
         initial: "P".into(),
-        actions: ModelRc::new(VecModel::from(
-            (0..10)
-                .map(|i| ActionButton {
-                    id: format!("action-{i}").into(),
-                    name: format!("Action {i}").into(),
-                    enabled: i != 9,
-                    ..ActionButton::default()
+        bar_width: 356,
+        visible_entries: 10,
+        tree: ModelRc::new(VecModel::from(
+            actions
+                .iter()
+                .cloned()
+                .map(|action| ActionTreeRow {
+                    key: action.id.clone(),
+                    top_level: true,
+                    shown: true,
+                    entry_type: "action".into(),
+                    action,
+                    ..ActionTreeRow::default()
                 })
                 .collect::<Vec<_>>(),
         )),
+        actions: ModelRc::new(VecModel::from(actions)),
         ..AppRow::default()
     }])));
     let edits = Rc::new(Cell::new(0));
@@ -258,13 +420,15 @@ fn chips_keep_filter_indices_and_history_rows_support_keyboard_selection() {
     let actions = Rc::new(RefCell::new(Vec::new()));
     let calls = actions.clone();
     full.on_run_action(move |_, id| calls.borrow_mut().push(id.to_string()));
-    click(&window, 254.0, 208.0);
+    click(&window, 268.0, 208.0);
     snapshot(&window, "overflow-menu-light");
-    click(&window, 110.0, 400.0);
-    assert!(actions.borrow().is_empty(), "disabled actions must not run");
-    // The default popup policy may dismiss the disabled click; clear it first.
-    click(&window, 400.0, 60.0);
-    click(&window, 254.0, 208.0);
     click(&window, 110.0, 250.0);
     assert_eq!(actions.borrow().as_slice(), ["action-6"]);
+    click(&window, 268.0, 208.0);
+    click(&window, 110.0, 350.0);
+    assert_eq!(
+        actions.borrow().as_slice(),
+        ["action-6"],
+        "disabled actions must not run"
+    );
 }

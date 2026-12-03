@@ -215,13 +215,18 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "set_action",
-        description: "Create or update an action. Use kind to restore a missing build, run, or buildRun role; without kind, reserved ids build/run/build-run restore that role and other new ids create custom actions. Existing kinds cannot change. The script is PowerShell; an empty script removes it. working_directory/env override the app's.",
+        description: "Create or update a runnable action, folder, or separator. Use type=folder with path and optional new_path, or type=separator with path and index. For actions, kind restores a missing standard role; existing kinds cannot change. An empty PowerShell script removes it. working_directory and env override the app.",
         read_only: false,
         schema: || {
             object(
                 json!({
                     "app_id": { "type": "string" },
                     "action_id": { "type": "string" },
+                    "type": { "type": "string", "enum": ["action", "folder", "separator"], "default": "action" },
+                    "path": { "type": "string", "default": "/" },
+                    "new_path": { "type": "string", "description": "New full path for a folder rename or move." },
+                    "index": { "type": "integer", "description": "Unique index among siblings. New entries append when omitted." },
+                    "visible": { "type": "boolean", "description": "Show an action or folder subtree on the card. Hidden actions remain runnable." },
                     "kind": { "type": "string", "enum": ["build", "run", "buildRun", "custom"] },
                     "name": { "type": "string" },
                     "icon": { "type": ["string", "null"], "description": "Action Material Symbol; null restores the default.", "enum": [null, "", "build", "play_arrow", "rocket_launch", "terminal", "refresh", "folder", "folder_open", "description", "settings", "desktop_windows", "bubble_chart", "code", "integration_instructions", "code_blocks", "data_object"] },
@@ -229,6 +234,8 @@ pub const TOOLS: &[ToolDef] = &[
                     "working_directory": { "type": ["string", "null"] },
                     "env": env_schema(),
                     "when_running": { "type": "string", "enum": ["ask", "reject", "restart", "parallel"] },
+                    "child_processes": { "type": "string", "enum": ["wait", "terminate", "keep"], "default": "wait" },
+                    "persistent": { "type": "boolean", "default": false, "description": "Custom actions only. Use the steady Run indicator." },
                     "retention": retention_schema()
                 }),
                 &["app_id"],
@@ -237,12 +244,15 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "delete_action",
-        description: "Remove an action, including Build, Run, or Build + Run. An active action or a dependency of an active Build + Run must be stopped first.",
+        description: "Remove one action, a folder and its contents, or a separator. Active actions and dependencies of active Build + Run must stop first.",
         read_only: false,
         schema: || {
             object(
-                json!({ "app_id": { "type": "string" }, "action_id": { "type": "string" } }),
-                &["app_id", "action_id"],
+                json!({ "app_id": { "type": "string" }, "action_id": { "type": "string" },
+                    "folder_path": { "type": "string" }, "separator_path": { "type": "string" },
+                    "index": { "type": "integer", "description": "Required with separator_path." }
+                }),
+                &["app_id"],
             )
         },
     },

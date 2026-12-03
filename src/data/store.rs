@@ -162,28 +162,72 @@ impl Store {
         })
     }
 
-    /// Loads every app folder, sorted by group order is left to the caller; here by
-    /// `order`, then name.
+    /// Loads valid apps by saved order, name and id, followed by invalid apps by id.
+    /// The caller arranges groups.
     pub fn load_apps(&self) -> Vec<LoadedApp> {
         let mut apps = Vec::new();
-        let Ok(entries) = fs::read_dir(self.apps_dir()) else {
-            return apps;
+        let entries = match fs::read_dir(self.apps_dir()) {
+            Ok(entries) => entries,
+            Err(e) => {
+                log::warn!("cannot list app definitions: {e}");
+                return apps;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    log::warn!("cannot read an app directory entry: {e}");
+                    continue;
+                }
+            };
             if !entry.path().is_dir() {
                 continue;
             }
             let id = entry.file_name().to_string_lossy().into_owned();
             apps.push(self.load_app(&id));
         }
-        apps.sort_by(|a, b| match (a, b) {
-            (LoadedApp::Ok(a), LoadedApp::Ok(b)) => a
-                .order
-                .cmp(&b.order)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
-            _ => a.id().cmp(b.id()),
+        apps.sort_by_cached_key(|app| match app {
+            LoadedApp::Ok(app) => (false, app.order, app.name.to_lowercase(), app.id.clone()),
+            LoadedApp::Errored { id, .. } => (true, 0, String::new(), id.clone()),
         });
         apps
+    }
+
+    /// Persists an unambiguous order for each group with tied valid definitions.
+    pub fn repair_tied_app_order(&self) {
+        let mut groups = std::collections::BTreeMap::<String, Vec<AppDef>>::new();
+        for app in self.load_apps() {
+            match app {
+                LoadedApp::Ok(app) => groups.entry(app.group.clone()).or_default().push(app),
+                LoadedApp::Errored { id, error } => log::warn!("cannot load app {id}: {error}"),
+            }
+        }
+        for apps in groups.values_mut() {
+            if !apps.windows(2).any(|pair| pair[0].order == pair[1].order) {
+                continue;
+            }
+            let mut written = Vec::new();
+            for (index, app) in apps.iter_mut().enumerate() {
+                let order = (index as i32 + 1) * 10;
+                if app.order == order {
+                    continue;
+                }
+                let old_order = std::mem::replace(&mut app.order, order);
+                if let Err(error) = self.save_app(app) {
+                    log::warn!("cannot repair the order of app {}: {error:#}", app.id);
+                    for (app, old_order) in written {
+                        let app: &mut AppDef = app;
+                        app.order = old_order;
+                        if let Err(error) = self.save_app(app) {
+                            log::warn!("cannot restore the order of app {}: {error:#}", app.id);
+                        }
+                    }
+                    break;
+                }
+                written.push((app, old_order));
+            }
+        }
     }
 
     /// Loads and validates one app.
@@ -479,6 +523,7 @@ mod tests {
                 height: 420,
             }),
             icon: None,
+            expanded_folders: Default::default(),
         };
         store.save_window_state(&state).unwrap();
         assert_eq!(store.load_window_state(), state);

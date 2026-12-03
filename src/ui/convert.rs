@@ -3,11 +3,130 @@
 use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ModelRc, VecModel};
+use std::collections::BTreeSet;
 
 use crate::ansi::AnsiParser;
-use crate::data::RunRecord;
+use crate::data::{ActionTree, EntryKey, RunRecord, Visibility, action_tree};
 use crate::runner::{OutputLine, RunInfo};
-use crate::{OutputRow, RunRow, Span};
+use crate::{ActionButton, ActionTreeRow, OutputRow, RunRow, Span};
+
+pub(super) fn entry_key(key: &EntryKey) -> String {
+    match key {
+        EntryKey::Action(id) => format!("a:{id}"),
+        EntryKey::Folder(path) => format!("f:{path}"),
+        EntryKey::Separator(path, index) => format!("s:{index}:{path}"),
+    }
+}
+
+pub(super) fn parse_entry_key(key: &str) -> Option<EntryKey> {
+    let (kind, value) = key.split_once(':')?;
+    match kind {
+        "a" => Some(EntryKey::Action(value.into())),
+        "f" => Some(EntryKey::Folder(value.into())),
+        "s" => {
+            let (index, path) = value.split_once(':')?;
+            Some(EntryKey::Separator(path.into(), index.parse().ok()?))
+        }
+        _ => None,
+    }
+}
+
+/// Builds the rows shared by the editor and the More popup.
+pub(super) fn action_tree_rows(
+    tree: &ActionTree,
+    expanded: Option<&BTreeSet<String>>,
+    filter: Option<&str>,
+    mut button: impl FnMut(&str) -> ActionButton,
+) -> Vec<ActionTreeRow> {
+    let editor = filter.is_none();
+    let filter = filter.unwrap_or_default().trim().to_lowercase();
+    let matches =
+        |a: &crate::data::ActionDef| a.position.visible && a.name.to_lowercase().contains(&filter);
+    let mut root = tree.siblings("/");
+    if !editor {
+        root.sort_by_key(|(_, key)| matches!(key, EntryKey::Folder(_)));
+    }
+    let mut pending: Vec<_> = root
+        .into_iter()
+        .rev()
+        .map(|(_, key)| (key, 0, true))
+        .collect();
+    let mut rows = Vec::new();
+    let mut offset = 0;
+    while let Some((key, depth, parent_shown)) = pending.pop() {
+        let mut row = ActionTreeRow {
+            key: entry_key(&key).into(),
+            depth,
+            shown: parent_shown,
+            top_level: depth == 0,
+            eye: match tree.visibility(&key) {
+                Visibility::Visible => "visible",
+                Visibility::Hidden => "hidden",
+                Visibility::Mixed => "mixed",
+            }
+            .into(),
+            ..ActionTreeRow::default()
+        };
+        match &key {
+            EntryKey::Action(id) => {
+                if !editor && !tree.items.iter().any(|a| a.id == *id && matches(a)) {
+                    continue;
+                }
+                row.entry_type = "action".into();
+                row.action = button(id);
+            }
+            EntryKey::Folder(path) => {
+                let mut active = ActionButton::default();
+                let mut count = 0;
+                for action in tree.items.iter().filter(|a| {
+                    a.position.path == *path || action_tree::inside(&a.position.path, path)
+                }) {
+                    count += i32::from(matches(action));
+                    let state = button(&action.id);
+                    if state.status == "running" {
+                        active.status = state.status;
+                        active.busy |= state.busy;
+                        active.agent |= state.agent;
+                    }
+                }
+                if !editor && count == 0 {
+                    continue;
+                }
+                row.expanded = !filter.is_empty() || expanded.is_some_and(|set| set.contains(path));
+                row.entry_type = "folder".into();
+                row.count = count;
+                row.action = ActionButton {
+                    name: tree.name(&key).into(),
+                    ..active
+                };
+                pending.extend(
+                    tree.siblings(path)
+                        .into_iter()
+                        .rev()
+                        .map(|(_, child)| (child, depth + 1, parent_shown && row.expanded)),
+                );
+            }
+            EntryKey::Separator(..) => {
+                if !filter.is_empty() {
+                    continue;
+                }
+                row.entry_type = "separator".into();
+                row.action.kind = "separator".into();
+                row.action.name = "Separator".into();
+            }
+        }
+        if depth == 0 && row.entry_type != "folder" {
+            row.action.bar_offset = offset;
+            offset += if row.entry_type == "separator" {
+                12
+            } else {
+                36
+            };
+        }
+        rows.push(row);
+    }
+    rows
+}
 
 /// The Win32 window handle of a Slint window, once it is shown.
 pub fn hwnd(window: &slint::Window) -> Option<isize> {

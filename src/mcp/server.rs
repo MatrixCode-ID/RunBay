@@ -6,11 +6,11 @@ use crate::ipc::pipe::PipeFile as File;
 use anyhow::Result;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ServerCapabilities,
-    ServerConfig, Tool,
+    InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
+    ProgressNotificationParam, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
-use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
+use rmcp::{ErrorData as McpError, Peer, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
 use std::future::Future;
 use std::io::{self, BufReader, Read, Write};
@@ -133,6 +133,19 @@ struct Server {
     host: Arc<Host>,
     session: String,
     resume: bool,
+    resume_notification: tokio::sync::OnceCell<()>,
+}
+
+impl Server {
+    async fn notify_resumed(&self, peer: &Peer<RoleServer>) {
+        if self.resume {
+            self.resume_notification
+                .get_or_init(|| async {
+                    let _ = peer.notify_tool_list_changed().await;
+                })
+                .await;
+        }
+    }
 }
 
 /// Serves MCP after the frozen stream hello, retaining bytes buffered with the hello.
@@ -151,6 +164,7 @@ pub async fn serve(
         host: host.clone(),
         session: session.clone(),
         resume,
+        resume_notification: tokio::sync::OnceCell::new(),
     };
     let result = async {
         let service = server.serve((read, write)).await?;
@@ -175,17 +189,25 @@ impl ServerHandler for Server {
         info
     }
 
-    async fn on_initialized(&self, context: rmcp::service::NotificationContext<RoleServer>) {
-        let agent = context
-            .peer
-            .peer_info()
-            .map(|p| p.client_info.name.clone())
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "Agent".into());
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        let result = self.negotiate_initialize(&request)?;
+        let agent = if request.client_info.name.trim().is_empty() {
+            "Agent".into()
+        } else {
+            request.client_info.name.clone()
+        };
+        context.peer.set_peer_info(request);
+        // The first tool call can run concurrently with the initialized notification.
         self.host.register_session(self.session.clone(), agent);
-        if self.resume {
-            let _ = context.peer.notify_tool_list_changed().await;
-        }
+        Ok(result)
+    }
+
+    async fn on_initialized(&self, context: rmcp::service::NotificationContext<RoleServer>) {
+        self.notify_resumed(&context.peer).await;
     }
 
     async fn list_tools(
@@ -211,6 +233,7 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        self.notify_resumed(&context.peer).await;
         let token = context.meta.get_progress_token();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, Vec<String>)>();
         let peer = context.peer.clone();

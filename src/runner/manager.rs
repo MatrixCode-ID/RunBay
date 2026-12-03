@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,14 +15,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, FixedOffset, Local, SubsecRound};
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::Foundation::{ERROR_BROKEN_PIPE, HANDLE};
+use windows::Win32::System::{Pipes::PeekNamedPipe, Threading::CREATE_NO_WINDOW};
 
 use super::job::Job;
 use super::shell;
 use crate::ansi;
 use crate::data::{
-    ActionDef, ActionKind, AppDef, History, LoadedApp, Retention, RunRecord, RunStatus, Source,
-    Store, WhenRunning, ids,
+    ActionDef, ActionKind, AppDef, ChildProcesses, History, LoadedApp, Retention, RunRecord,
+    RunStatus, Source, Store, WhenRunning, ids,
 };
 
 /// Interval at which output lines are delivered to listeners.
@@ -71,6 +73,8 @@ pub struct RunInfo {
     pub kind: ActionKind,
     /// Current execution step; Build + Run changes from Build to Run after a successful build.
     pub phase: ActionKind,
+    /// Use a steady lamp while a persistent Custom action runs.
+    pub persistent: bool,
     /// Run id.
     pub run_id: String,
     /// Status.
@@ -92,7 +96,9 @@ pub struct RunInfo {
 impl RunInfo {
     /// Whether an active run is doing work that should show a spinner instead of a run lamp.
     pub fn is_busy(&self) -> bool {
-        self.status == RunStatus::Running && self.phase != ActionKind::Run
+        self.status == RunStatus::Running
+            && self.phase != ActionKind::Run
+            && !(self.phase == ActionKind::Custom && self.persistent)
     }
 
     fn record(&self, history: &History) -> RunRecord {
@@ -166,6 +172,7 @@ struct RunShared {
     info: Mutex<RunInfo>,
     output: Mutex<OutputBuffer>,
     job: Mutex<Option<Arc<Job>>>,
+    child_processes: ChildProcesses,
     stop: AtomicBool,
     done: Mutex<bool>,
     done_cv: Condvar,
@@ -266,8 +273,10 @@ pub struct RunRequest {
     pub source: Source,
     /// Agent name for MCP requests.
     pub agent: Option<String>,
-    /// Answer to an `ask` rule: `Restart` or `Parallel`. Ignored for other rules.
+    /// Answer to an `ask` rule or the GUI's active-agent warning.
     pub decision: Option<WhenRunning>,
+    /// Applies the GUI warning's answer even if the agent run finished meanwhile.
+    pub override_rule: bool,
 }
 
 impl RunRequest {
@@ -279,6 +288,7 @@ impl RunRequest {
             source: Source::Ui,
             agent: None,
             decision: None,
+            override_rule: false,
         }
     }
 }
@@ -446,14 +456,25 @@ impl RunManager {
         };
         let action = app
             .action(&request.action_id)
-            .with_context(|| format!("app \"{}\" has no action \"{}\"", app.id, request.action_id))?
+            .with_context(|| {
+                if request.action_id.starts_with('/') {
+                    return "folders and separators cannot run; supply a runnable action id".into();
+                }
+                format!("app \"{}\" has no action \"{}\"", app.id, request.action_id)
+            })?
             .clone();
         let steps = self.steps(&app, &action)?;
 
         let active = self.active_for_app(&app.id);
         if !active.is_empty() {
             let infos = || active.iter().map(Run::info).collect::<Vec<_>>();
-            let rule = match action.when_running {
+            let agent_warning = request.source == Source::Ui
+                && active.iter().any(|r| r.info().source == Source::Mcp);
+            let rule = match if agent_warning || request.override_rule {
+                WhenRunning::Ask
+            } else {
+                action.when_running
+            } {
                 WhenRunning::Ask => match request.decision {
                     Some(d @ (WhenRunning::Restart | WhenRunning::Parallel)) => d,
                     _ => return Ok(StartOutcome::NeedsDecision { active: infos() }),
@@ -527,6 +548,7 @@ impl RunManager {
             } else {
                 action.kind
             },
+            persistent: action.persistent,
             run_id,
             status: RunStatus::Running,
             source: request.source,
@@ -544,6 +566,7 @@ impl RunManager {
                 limit: self.inner.line_limit.load(Ordering::Relaxed) as usize,
             }),
             job: Mutex::new(None),
+            child_processes: action.child_processes,
             stop: AtomicBool::new(false),
             done: Mutex::new(false),
             done_cv: Condvar::new(),
@@ -740,14 +763,33 @@ impl RunManager {
             Exited(i32),
         }
         let (tx, rx) = mpsc::channel::<Msg>();
+        let policy = run.0.child_processes;
+        let script_exited = Arc::new(AtomicBool::new(false));
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
-        for (stream, is_err) in [
-            (Box::new(stdout) as Box<dyn Read + Send>, false),
-            (Box::new(stderr), true),
+        let stdout_handle = stdout.as_raw_handle() as usize;
+        let stderr_handle = stderr.as_raw_handle() as usize;
+        for (stream, handle, is_err) in [
+            (
+                Box::new(stdout) as Box<dyn Read + Send>,
+                stdout_handle,
+                false,
+            ),
+            (Box::new(stderr), stderr_handle, true),
         ] {
             let tx = tx.clone();
+            let script_exited = script_exited.clone();
             std::thread::spawn(move || {
+                let stream: Box<dyn Read> = if policy == ChildProcesses::Keep {
+                    Box::new(DetachableOutput {
+                        stream,
+                        handle,
+                        script_exited,
+                        drain: None,
+                    })
+                } else {
+                    stream
+                };
                 let mut reader = BufReader::new(stream);
                 let mut buf = Vec::new();
                 loop {
@@ -777,8 +819,14 @@ impl RunManager {
             let job = job.clone();
             std::thread::spawn(move || {
                 let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
-                // The run lasts while any process of its tree lives (e.g. the started app).
-                job.wait_empty();
+                match policy {
+                    ChildProcesses::Wait => job.wait_empty(),
+                    ChildProcesses::Terminate => {
+                        job.terminate();
+                        job.wait_empty();
+                    }
+                    ChildProcesses::Keep => script_exited.store(true, Ordering::Release),
+                }
                 let _ = tx.send(Msg::Exited(code));
             });
         }
@@ -809,8 +857,70 @@ impl RunManager {
             }
         }
         sink.flush();
-        *run.0.job.lock().unwrap() = None;
+        let mut active_job = run.0.job.lock().unwrap();
+        let release = if policy == ChildProcesses::Keep && !run.stopping() {
+            job.preserve_children()
+        } else if run.stopping() {
+            job.terminate();
+            Ok(())
+        } else {
+            Ok(())
+        };
+        *active_job = None;
+        release?;
         Ok(exit.map_or(-1, |(code, _)| code))
+    }
+}
+
+// A retained child may inherit a pipe and never close it. Drain the output
+// already queued when the script exits, then close our reader.
+struct DetachableOutput {
+    stream: Box<dyn Read + Send>,
+    handle: usize,
+    script_exited: Arc<AtomicBool>,
+    drain: Option<usize>,
+}
+
+impl Read for DetachableOutput {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let mut available = 0;
+            // SAFETY: the pipe handle is owned by stream throughout this call.
+            let peek = unsafe {
+                PeekNamedPipe(
+                    HANDLE(self.handle as *mut _),
+                    None,
+                    0,
+                    None,
+                    Some(&mut available),
+                    None,
+                )
+            };
+            if let Err(error) = peek {
+                if error.code() == ERROR_BROKEN_PIPE.to_hresult() {
+                    return Ok(0);
+                }
+                return Err(std::io::Error::from_raw_os_error(error.code().0 & 0xffff));
+            }
+            let mut count = buffer.len().min(available as usize);
+            if self.script_exited.load(Ordering::Acquire) {
+                let remaining = self.drain.get_or_insert(available as usize);
+                count = count.min(*remaining);
+                if count == 0 {
+                    return Ok(0);
+                }
+                let read = self.stream.read(&mut buffer[..count])?;
+                *remaining -= read;
+                return Ok(read);
+            }
+            if count > 0 {
+                return self.stream.read(&mut buffer[..count]);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
     }
 }
 

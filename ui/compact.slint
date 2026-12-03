@@ -2,7 +2,7 @@
 
 import { ListView, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ActionBar, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, OutputView, OutputBridge, ConsoleThemeButton, MenuSurface, MenuEntry } from "components.slint";
+import { ActionBar, HiddenRunChip, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, OutputView, OutputBridge, ConsoleThemeButton, MenuSurface, MenuEntry } from "components.slint";
 import { Span, OutputRow, ActionButton, RunRow, AppRow, Clock, AppDrag } from "types.slint";
 
 // Data and callbacks shared by the Compact window and the Icon popup.
@@ -23,7 +23,7 @@ export global MiniBridge {
     in-out property <string> snackbar;
     in-out property <bool> snackbar-undo;
     callback run-action(string, string);
-    callback open-output(string);
+    callback open-output(string, string);
     callback stop-run(string);
     callback stop-app(string);
     callback open-in-full(string);
@@ -100,7 +100,8 @@ component OutputCard inherits Rectangle {
 // One app row: icon, name, badge, action icons with overflow menu, and message icon.
 component MiniAppRow inherits Rectangle {
     in property <AppRow> app;
-    callback show-output(string);
+    in property <length> viewport-height;
+    callback show-output(string, string);
     height: 70px;
     border-radius: Theme.corner-medium;
     background: touch.has-hover ? Theme.surface-container-high : transparent;
@@ -148,11 +149,19 @@ component MiniAppRow inherits Rectangle {
                 color: Theme.error;
                 font-size: Theme.label-small;
             }
+            if app.warning != "": Text {
+                text: app.warning;
+                color: Theme.on-surface-variant;
+                font-size: Theme.label-small;
+                overflow: elide;
+                Tooltip { Text { text: app.warning; } }
+            }
             if app.error == "": HorizontalLayout {
                 spacing: 2px;
                 alignment: stretch;
                 ActionBar {
-                    actions: app.actions;
+                    app: root.app;
+                    viewport-height: root.viewport-height;
                     size: 32px;
                     style: "standard";
                     triggered(id) => { MiniBridge.run-action(app.id, id); }
@@ -165,12 +174,17 @@ component MiniAppRow inherits Rectangle {
                     icon-color: Theme.error;
                     clicked => { MiniBridge.stop-app(app.id); }
                 }
+                if app.hidden-count > 0: HiddenRunChip {
+                    app: root.app;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.show-output(app.id, app.hidden-run); }
+                }
                 SymbolButton {
                     icon: app.status == "running" ? Icons.chat-fill : Icons.chat;
                     tooltip: "Last output";
                     size: 30px;
                     icon-size: 18px;
-                    clicked => { root.show-output(app.id); }
+                    clicked => { root.show-output(app.id, ""); }
                 }
             }
         }
@@ -181,6 +195,7 @@ component MiniAppRow inherits Rectangle {
 
 // The app list with its output popup, used by Compact mode and the Icon popup.
 component AppList inherits Rectangle {
+    in property <length> viewport-height;
     list := ListView {
         property <bool> dragging: AppDrag.source != "";
         changed dragging => {
@@ -191,8 +206,9 @@ component AppList inherits Rectangle {
         }
         for app in MiniBridge.apps: MiniAppRow {
             app: app;
-            show-output(id) => {
-                MiniBridge.open-output(id);
+            viewport-height: root.viewport-height;
+            show-output(id, run) => {
+                MiniBridge.open-output(id, run);
                 output-popup.show();
             }
         }
@@ -378,6 +394,7 @@ export component CompactWindow inherits Window {
             }
         }
         AppList {
+            viewport-height: root.height;
             vertical-stretch: 1;
         }
         McpSetupShortcut { }
@@ -524,6 +541,7 @@ export component IconPopup inherits Window {
             if view == "apps": VerticalLayout {
                 padding: 6px;
                 AppList {
+                    viewport-height: root.height;
                     vertical-stretch: 1;
                 }
                 McpSetupShortcut { }

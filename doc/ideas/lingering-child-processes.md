@@ -1,7 +1,7 @@
 # Runs kept active by lingering background processes
 
 - **Date:** 2026-10-24
-- **Status:** discussion
+- **Status:** planned
 
 ## Context
 
@@ -47,7 +47,11 @@ Build and Custom runs.
 
 ## Decisions so far
 
-- None yet.
+- 2026-12-03: The user decided that run completion behavior is configurable per
+  action. Offer three policies: wait for all children, finish when the script
+  exits and terminate the remaining children, or finish when the script exits
+  and let the remaining children keep running. Waiting for all children stays
+  the default for actions without a saved policy.
 
 ## Reusable emulators and Stop (2026-10-26)
 
@@ -62,7 +66,8 @@ desktop shell and reuse it over the device bridge. The emulator is then owned
 outside the client action's job. Build and client process trees remain managed;
 no change to the runner's job limits or default Stop behavior is required.
 Integration validation must stop the client action and check that the same
-emulator process remains alive. A general runner setting remains undecided.
+emulator process remains alive. This validation preceded the general per-action
+policy decision recorded above.
 
 Validation of the app-side integration confirmed that a plain Shell.Application
 ShellExecute call can still launch inside the action's job. Calling ShellExecute
@@ -71,7 +76,7 @@ outside it. The same emulator and guest process IDs survived Stop. The device
 bridge may take a moment to reconnect after its server restarts; the integration
 must wait for an existing emulator instead of trying to boot a second instance.
 
-## Open questions
+## Plan
 
-- Should leftover processes be terminated or detached when a build run ends?
-- Is a per-action option needed, or is a kind-based default enough?
+2026-12-03: The user added this issue to the
+[focus plan](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).

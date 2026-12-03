@@ -613,7 +613,8 @@ fn stalled_reconnect_fails_held_requests_and_retries_on_next_call() {
     let data = std::path::absolute(dir.path().join("data")).unwrap();
     let instance = Instance::start(&data, "unrestricted");
     let mut client = Client::connect(&data);
-    assert!(!client.call("list_apps", json!({})).0);
+    let (error, apps) = client.call("list_apps", json!({}));
+    assert!(!error, "{apps}");
 
     drop(instance);
     let started = Instant::now();
@@ -672,4 +673,128 @@ fn stalled_reconnect_fails_held_requests_and_retries_on_next_call() {
     // A new request starts a new attempt on the same MCP session.
     let result = client.request("tools/list", json!({}));
     assert_eq!(result["result"]["tools"], json!([]));
+}
+
+#[test]
+fn startup_repairs_tied_app_order_with_corrupt_definitions_present() {
+    use runbay::data::{AppDef, Settings, Store};
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let store = Store::open(&data).unwrap();
+    let settings = Settings::default();
+    let mut z = AppDef::new("z", "Alpha", &settings);
+    let mut a = AppDef::new("a", "Zulu", &settings);
+    let mut end = AppDef::new("end", "Before by name", &settings);
+    end.order = 1;
+    let mut other = AppDef::new("other", "Other group", &settings);
+    other.group = "independent".into();
+    for app in [&z, &a, &end, &other] {
+        store.save_app(app).unwrap();
+    }
+    for id in ["m", "b"] {
+        std::fs::create_dir_all(store.app_dir(id)).unwrap();
+        std::fs::write(store.app_dir(id).join("app.json"), "{broken").unwrap();
+    }
+    for expected in [["z", "a", "end", "b", "m"], ["a", "z", "end", "b", "m"]] {
+        let instance = Instance::start(&data, "unrestricted");
+        let mut client = Client::connect(&data);
+        let (_, listed) = client.call("list_apps", json!({}));
+        let apps = listed["apps"].as_array().unwrap();
+        let order: Vec<_> = apps
+            .iter()
+            .filter_map(|a| a["id"].as_str())
+            .filter(|id| *id != "other")
+            .collect();
+        assert_eq!(order, expected);
+        let app_order = |id| match store.load_app(id) {
+            runbay::data::LoadedApp::Ok(app) => app.order,
+            _ => panic!("valid app missing"),
+        };
+        assert_eq!(app_order("other"), 0);
+        assert!(app_order(expected[0]) < app_order(expected[1]));
+        drop(client);
+        drop(instance);
+        if expected[0] == "z" {
+            a.order = app_order("z");
+            z.order = app_order("a");
+            store.save_app(&a).unwrap();
+            store.save_app(&z).unwrap();
+        }
+    }
+}
+
+#[test]
+fn action_tree_tools_keep_hidden_actions_runnable() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    assert!(!client.call("create_app", json!({"name":"Tree"})).0);
+    assert!(
+        !client
+            .call(
+                "set_action",
+                json!({"app_id":"tree","type":"folder","path":"/Checks","index":40})
+            )
+            .0
+    );
+    assert!(
+        !client
+            .call(
+                "set_action",
+                json!({"app_id":"tree","type":"separator","path":"/Checks","index":10})
+            )
+            .0
+    );
+    assert!(!client.call("set_action", json!({"app_id":"tree","action_id":"check","path":"/Checks","index":20,"script":"Write-Output checking"})).0);
+    let (err, clash) = client.call(
+        "set_action",
+        json!({"app_id":"tree","action_id":"clash","path":"/Checks","index":20}),
+    );
+    assert!(err && clash.as_str().unwrap().contains("check"));
+    assert!(
+        client
+            .call(
+                "set_action",
+                json!({"app_id":"tree","type":"folder","path":"/bad//path"})
+            )
+            .0
+    );
+    assert!(!client.call("set_action", json!({"app_id":"tree","type":"folder","path":"/Checks","new_path":"/Tests","visible":false})).0);
+    let (err, listed) = client.call("list_apps", json!({}));
+    assert!(!err);
+    let actions = listed["apps"][0]["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 4);
+    assert_eq!(actions[3]["path"], "/Tests");
+    assert_eq!(actions[3]["visible"], false);
+    let (_, app) = client.call("get_app", json!({"app_id":"tree"}));
+    assert!(
+        app["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["type"] == "separator" && a["path"] == "/Tests")
+    );
+    assert!(
+        client
+            .call("run_action", json!({"app_id":"tree","action_id":"/Tests"}))
+            .0
+    );
+    let (err, run) = client.call(
+        "run_action",
+        json!({"app_id":"tree","action_id":"check","wait":true}),
+    );
+    assert!(!err, "{run}");
+    assert_eq!(run["status"], "success");
+    assert!(
+        !client
+            .call(
+                "delete_action",
+                json!({"app_id":"tree","folder_path":"/Tests"})
+            )
+            .0
+    );
+    let (_, app) = client.call("get_app", json!({"app_id":"tree"}));
+    assert_eq!(app["actions"].as_array().unwrap().len(), 3);
+    assert!(!client.call("help", json!({"topic":"groups"})).0);
 }

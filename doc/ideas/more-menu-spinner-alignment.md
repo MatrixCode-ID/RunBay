@@ -1,7 +1,7 @@
 # Misaligned spinner in the More menu
 
 - **Date:** 2026-10-25
-- **Status:** discussion
+- **Status:** planned
 - **Type:** bug report
 
 ## Report
@@ -30,7 +30,7 @@ and leading icon, with consistent spacing from the label and menu edge.
 - 2026-10-25: Record the bug for follow-up, as requested by the user. This report
   does not authorize implementation and does not claim a fix.
 
-## Open questions
+## Verification questions
 
 - Does the alignment issue occur in Full, Compact, and Icon views, or only in
   the view shown in the screenshot?
@@ -38,4 +38,6 @@ and leading icon, with consistent spacing from the label and menu edge.
 
 ## Resulting plan
 
-None yet.
+2026-12-03: The user added this issue to the
+[focus plan](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).
+Reproduction and the affected layouts still need verification.

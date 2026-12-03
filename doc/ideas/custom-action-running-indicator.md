@@ -1,7 +1,7 @@
 # Running indicators for persistent custom actions
 
 - Date: 2026-11-04.
-- Status: discussion.
+- Status: planned.
 
 ## Observed behavior
 
@@ -16,11 +16,12 @@ choose between the running lamp and rotating working icon.
 
 ## Decisions and open questions
 
-The distinction is in the action role, not a difference in how PowerShell
-waits for the launched process. No runner or action behavior has been changed
-for this finding. Whether persistent custom actions should have a configurable
-running indicator remains undecided.
+The current indicator comes from the action role. On 2026-12-03, the user
+approved a per-action option for persistent Custom actions to show the same
+steady running indicator as the standard Run action. Regular Custom actions
+keep the busy spinner.
 
 ## Plan
 
-None. This note records the finding only.
+2026-12-03: The user added this issue to the
+[focus plan](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).

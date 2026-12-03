@@ -2,12 +2,13 @@
 
 import { ListView, LineEdit, TextEdit, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ActionBar, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, DialogFrame, PillButton, TooltipContent, OutputView, ConsoleThemeButton, TitleBar, MenuSurface, MenuEntry } from "components.slint";
+import { ActionBar, HiddenRunChip, PanelSplitter, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, DialogFrame, PillButton, TooltipContent, OutputView, ConsoleThemeButton, TitleBar, MenuSurface, MenuEntry } from "components.slint";
 import { Span, OutputRow, ActionButton, RunRow, AppRow, Clock, AppDrag } from "types.slint";
 import { EditorPage, SettingsPage, HistoryFlyout, AboutDialog, AgentConnectionResult, SettingsBridge } from "pages.slint";
 
 component AppCard inherits Rectangle {
     in property <AppRow> app;
+    in property <length> viewport-height;
     callback run-action(string, string);
     callback stop-app(string);
     callback select-run(string);
@@ -75,14 +76,26 @@ component AppCard inherits Rectangle {
             font-size: Theme.body-small;
             wrap: word-wrap;
         }
+        if app.warning != "": Text {
+            text: app.warning;
+            color: Theme.on-surface-variant;
+            font-size: Theme.body-small;
+            wrap: word-wrap;
+        }
         if app.error == "": HorizontalLayout {
             spacing: 4px;
             alignment: stretch;
             ActionBar {
-                actions: app.actions;
+                app: root.app;
+                viewport-height: root.viewport-height;
                 size: 32px;
                 style: "tonal";
                 triggered(id) => { root.run-action(app.id, id); }
+            }
+            if app.hidden-count > 0: HiddenRunChip {
+                app: root.app;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.select-run(app.hidden-run); }
             }
             if app.status == "running": SymbolButton {
                 icon: Icons.stop;
@@ -409,6 +422,7 @@ export component MainWindow inherits Window {
                         }
                         AppCard {
                             app: app;
+                            viewport-height: root.height;
                             run-action(a, b) => { root.run-action(a, b); }
                             stop-app(a) => { root.stop-app(a); }
                             select-run(r) => { root.select-run(r); }
@@ -476,35 +490,11 @@ export component MainWindow inherits Window {
             }
         }
 
-        // A wide hit target with a small visible grip between apps and output.
-        splitter := Rectangle {
-            width: 8px;
-            background: Theme.surface-container;
-            accessible-role: none;
-            Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 2px;
-                height: 32px;
-                border-radius: 1px;
-                background: splitter-touch.pressed || splitter-touch.has-hover ? Theme.primary : Theme.outline;
+        splitter := PanelSplitter {
+            tooltip: "Drag to resize app and console panels";
+            dragged(delta) => {
+                root.requested-navigation-width = clamp(splitter.x + delta, 280px, root.maximum-navigation-width);
             }
-            splitter-touch := TouchArea {
-                private property <length> grab-offset;
-                mouse-cursor: ew-resize;
-                pointer-event(event) => {
-                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-                        self.grab-offset = self.mouse-x;
-                    }
-                }
-                moved => {
-                    if self.pressed {
-                        root.requested-navigation-width = clamp(splitter.x + self.mouse-x - self.grab-offset,
-                            280px, root.maximum-navigation-width);
-                    }
-                }
-            }
-            Tooltip { TooltipContent { text: "Drag to resize app and console panels"; } }
         }
 
         // Output.

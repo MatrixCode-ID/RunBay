@@ -38,15 +38,7 @@ impl Job {
                 job,
                 port: HANDLE::default(),
             };
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job.job,
-                JobObjectExtendedLimitInformation,
-                &limits as *const _ as *const c_void,
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-            .context("cannot set the job limits")?;
+            job.set_kill_on_close(true)?;
             job.port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1)
                 .context("CreateIoCompletionPort failed")?;
             let assoc = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
@@ -62,6 +54,28 @@ impl Job {
             .context("cannot associate the job completion port")?;
             Ok(job)
         }
+    }
+
+    fn set_kill_on_close(&self, kill: bool) -> Result<()> {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        if kill {
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        }
+        // SAFETY: the job is live and the buffer matches the information class.
+        unsafe {
+            SetInformationJobObject(
+                self.job,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        }
+        .context("cannot set the job limits")
+    }
+
+    /// Lets remaining processes outlive the job handle once the script has finished.
+    pub fn preserve_children(&self) -> Result<()> {
+        self.set_kill_on_close(false)
     }
 
     /// Puts a freshly spawned process (and so its future children) into the job.

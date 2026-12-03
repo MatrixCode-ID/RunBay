@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 use super::host::{Host, Undo};
 use crate::ansi;
 use crate::data::{
-    ActionDef, ActionKind, AppDef, IconSize, LoadedApp, Retention, RunRecord, RunStatus, Shell,
-    Source, ThemePref, WhenRunning, ids,
+    ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey, IconSize, LoadedApp,
+    Retention, RunRecord, RunStatus, Shell, Source, ThemePref, WhenRunning, action_tree, ids,
 };
 use crate::runner::{Run, RunInfo, RunRequest, StartOutcome};
 
@@ -82,6 +82,16 @@ pub fn describe(host: &Host, tool: &str, args: &Value) -> String {
             .unwrap_or_default()
     };
     let action = || {
+        if let Some(path) = opt_str(args, "folder_path")
+            .or_else(|| opt_str(args, "separator_path"))
+            .or_else(|| {
+                opt_str(args, "type")
+                    .filter(|kind| *kind != "action")
+                    .and_then(|_| opt_str(args, "path"))
+            })
+        {
+            return path.to_owned();
+        }
         let app_id = opt_str(args, "app_id").unwrap_or_default();
         let action_id = opt_str(args, "action_id").unwrap_or_default();
         match host.store.load_app(app_id) {
@@ -214,12 +224,14 @@ fn list_apps(host: &Host) -> Result<Value> {
                 "group": app.group,
                 "order": app.order,
                 "last_status": last_status(host, &app.id),
-                "actions": app.actions.iter().map(|a| json!({
+                "actions": app.actions.items.iter().map(|a| json!({
                     "id": a.id,
                     "name": a.name,
                     "kind": a.kind,
                     "icon": a.icon,
                     "has_script": a.script.is_some(),
+                    "path": a.position.path,
+                    "visible": a.position.visible,
                 })).collect::<Vec<_>>(),
             }),
             LoadedApp::Errored { id, error } => json!({ "id": id, "error": error }),
@@ -233,6 +245,7 @@ fn get_app(host: &Host, id: &str) -> Result<Value> {
     let mut value = serde_json::to_value(&app)?;
     let scripts: Map<String, Value> = app
         .actions
+        .items
         .iter()
         .filter(|a| a.script.is_some())
         .map(|a| {
@@ -503,6 +516,7 @@ fn run_action(
         source: Source::Mcp,
         agent: Some(agent.to_string()),
         decision,
+        override_rule: false,
     };
     let active_list = |active: &[RunInfo]| {
         active
@@ -676,6 +690,84 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     let mut app = load_app(host, app_id)?;
     let before = host.snapshot(app_id)?;
     let settings = host.settings.read().unwrap().clone();
+    let index = parse::<i32>(args, "index")?;
+    let visible = parse::<bool>(args, "visible")?;
+    let entry_type = opt_str(args, "type").unwrap_or("action");
+    let path = opt_str(args, "path");
+    if let Some(path) = path {
+        action_tree::validate_path(path).map_err(anyhow::Error::msg)?;
+    }
+
+    if entry_type != "action" {
+        let path = arg_str(args, "path")?;
+        let row = match entry_type {
+            "folder" => {
+                if path == "/" {
+                    bail!("the root folder cannot be created or renamed");
+                }
+                let new_path = if let Some(new_path) = opt_str(args, "new_path") {
+                    app.actions
+                        .rename_folder(path, new_path)
+                        .map_err(anyhow::Error::msg)?;
+                    new_path
+                } else {
+                    path
+                };
+                let key = EntryKey::Folder(new_path.into());
+                let folder_index = if let Some(index) = index {
+                    index
+                } else if action_tree::parent(new_path) == action_tree::parent(path)
+                    && let Some(saved) = app.actions.position_mut(&key).and_then(|pos| pos.index)
+                {
+                    saved
+                } else {
+                    app.actions.next_index(action_tree::parent(new_path))
+                };
+                app.actions
+                    .check_index(action_tree::parent(new_path), folder_index, &key)
+                    .map_err(anyhow::Error::msg)?;
+                app.actions
+                    .folders
+                    .entry(new_path.into())
+                    .or_insert_with(|| ActionPosition {
+                        path: new_path.into(),
+                        ..ActionPosition::default()
+                    })
+                    .index = Some(folder_index);
+                if let Some(visible) = visible {
+                    app.actions.set_visible(&key, visible);
+                }
+                let position = &app.actions.folders[new_path];
+                json!({"type":"folder","path":new_path,"index":folder_index,"visible":position.visible})
+            }
+            "separator" => {
+                let index = index.unwrap_or_else(|| app.actions.next_index(path));
+                let key = EntryKey::Separator(path.into(), index);
+                app.actions
+                    .check_index(path, index, &key)
+                    .map_err(anyhow::Error::msg)?;
+                if app.actions.position_mut(&key).is_none() {
+                    app.actions.separators.push(ActionPosition {
+                        path: path.into(),
+                        index: Some(index),
+                        visible: true,
+                    });
+                }
+                json!({"type":"separator","path":path,"index":index})
+            }
+            _ => bail!("type must be action, folder, or separator"),
+        };
+        host.store.save_app(&app)?;
+        host.changed(
+            agent,
+            format!("{agent} updated {} › {path}", app.name),
+            Undo::App {
+                app_id: app_id.into(),
+                before: Some(before),
+            },
+        );
+        return Ok(json!({"action":row}));
+    }
 
     let requested = opt_str(args, "action_id").map(str::to_string);
     let requested_kind = parse::<ActionKind>(args, "kind")?;
@@ -716,23 +808,34 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
             }
             None => ids::unique_slug(&name, |s| app.action(s).is_some()),
         };
-        app.actions.push(ActionDef {
+        app.actions.items.push(ActionDef {
             id: id.clone(),
             name,
-            kind,
-            icon: None,
-            icon_file: None,
-            script: None,
-            working_directory: None,
-            env: BTreeMap::new(),
-            when_running: settings.default_when_running,
-            retention: settings.default_retention(kind),
+            ..default
         });
         id
     };
     let mut changed = Vec::new();
+    let key = EntryKey::Action(action_id.clone());
+    let old_position = &app.action(&action_id).unwrap().position;
+    let path = path.unwrap_or(&old_position.path).to_owned();
+    let index = index
+        .or_else(|| {
+            (exists && old_position.path == path)
+                .then_some(old_position.index)
+                .flatten()
+        })
+        .unwrap_or_else(|| app.actions.next_index(&path));
+    app.actions
+        .check_index(&path, index, &key)
+        .map_err(anyhow::Error::msg)?;
     {
         let action = app.action_mut(&action_id).expect("the action exists");
+        if action.position.path != path || action.position.index != Some(index) {
+            changed.push("position");
+        }
+        action.position.path = path;
+        action.position.index = Some(index);
         if let Some(icon) = args.get("icon") {
             action.icon = match icon {
                 Value::Null => None,
@@ -765,10 +868,25 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
             action.when_running = rule;
             changed.push("when running");
         }
+        if let Some(policy) = parse::<ChildProcesses>(args, "child_processes")? {
+            action.child_processes = policy;
+            changed.push("child processes");
+        }
+        if let Some(persistent) = parse::<bool>(args, "persistent")? {
+            if action.kind != ActionKind::Custom {
+                bail!("persistent is only available for Custom actions");
+            }
+            action.persistent = persistent;
+            changed.push("running indicator");
+        }
         if let Some(retention) = parse::<Retention>(args, "retention")? {
             action.retention = retention;
             changed.push("retention");
         }
+    }
+    if let Some(visible) = visible {
+        app.actions.set_visible(&key, visible);
+        changed.push("visibility");
     }
     app.validate().map_err(anyhow::Error::msg)?;
     if let Some(script) = opt_str(args, "script") {
@@ -799,36 +917,63 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
 
 fn delete_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     let app_id = arg_str(args, "app_id")?;
-    let action_id = arg_str(args, "action_id")?;
-    let mut app = load_app(host, app_id)?;
-    let action = app
-        .action(action_id)
-        .with_context(|| format!("{} has no action \"{action_id}\"", app.name))?
-        .clone();
+    let original = load_app(host, app_id)?;
+    let mut app = original.clone();
+    let key = match (
+        opt_str(args, "action_id"),
+        opt_str(args, "folder_path"),
+        opt_str(args, "separator_path"),
+    ) {
+        (Some(id), None, None) => EntryKey::Action(id.into()),
+        (None, Some(path), None) if path != "/" => EntryKey::Folder(path.into()),
+        (None, None, Some(path)) => EntryKey::Separator(
+            path.into(),
+            parse(args, "index")?.context("a separator needs an index")?,
+        ),
+        _ => bail!("supply an action_id, a non-root folder_path, or a separator_path with index"),
+    };
+    app.actions
+        .position_mut(&key)
+        .with_context(|| format!("{} has no such action tree entry", app.name))?;
+    let label = app.actions.name(&key);
+    let removed = app.actions.remove(&key);
     if host.manager.active_for_app(app_id).iter().any(|run| {
         let info = run.info();
-        info.action_id == action_id
-            || (info.kind == ActionKind::BuildRun
-                && matches!(action.kind, ActionKind::Build | ActionKind::Run))
+        removed.iter().any(|action| {
+            info.action_id == action.id
+                || (info.kind == ActionKind::BuildRun
+                    && matches!(action.kind, ActionKind::Build | ActionKind::Run))
+        })
     }) {
         bail!("stop the action before removing it");
     }
     let before = host.snapshot(app_id)?;
-    if action.script.is_some() {
-        host.store.write_script(&mut app, action_id, "")?;
-    }
-    host.store.remove_action_icon(&mut app, action_id);
-    app.actions.retain(|a| a.id != action_id);
     host.store.save_app(&app)?;
+    for action in removed {
+        for path in [
+            host.store.script_path(&original, &action.id),
+            host.store.action_icon_path(&original, &action.id),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Err(error) = std::fs::remove_file(&path) {
+                log::warn!("cannot remove {}: {error}", path.display());
+            }
+        }
+    }
     host.changed(
         agent,
-        format!("{agent} removed {} › {}", app.name, action.name),
+        format!("{agent} removed {} › {label}", app.name),
         Undo::App {
             app_id: app_id.to_string(),
             before: Some(before),
         },
     );
-    Ok(json!({ "deleted": action_id }))
+    Ok(json!({ "deleted": match key {
+        EntryKey::Action(id) | EntryKey::Folder(id) => json!(id),
+        EntryKey::Separator(path, index) => json!({"path":path,"index":index}),
+    } }))
 }
 
 fn update_settings(host: &Host, agent: &str, args: &Value) -> Result<Value> {

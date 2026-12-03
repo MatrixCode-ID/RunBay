@@ -2,7 +2,8 @@
 
 import { TextEdit, CheckBox, ScrollView, ListView, AboutSlint } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { FilterChip, ConnectedButtonGroup, SegmentedList, ListItem, KeyboardRow, TextField, SymbolButton, StatusBadge, AgentChip, Avatar, DialogFrame, PillButton, ToggleSwitch, Dropdown, MenuSurface, MenuEntry } from "components.slint";
+import { FilterChip, ConnectedButtonGroup, SegmentedList, ListItem, KeyboardRow, TextField, SymbolButton, StatusBadge, AgentChip, Avatar, DialogFrame, PillButton, ToggleSwitch, Dropdown, MenuSurface, MenuEntry, ActionTree, PanelSplitter } from "components.slint";
+import { ActionTreeRow } from "types.slint";
 
 export struct EnvRow {
     key: string,
@@ -31,6 +32,23 @@ export struct HistoryRow {
 }
 
 export global EditorBridge {
+    in-out property <[ActionTreeRow]> tree;
+    in-out property <string> selected-key;
+    in-out property <string> selected-entry-type;
+    in-out property <string> folder-name;
+    in-out property <int> folder-action-count;
+    in-out property <int> child-processes-index;
+    in-out property <bool> persistent;
+    in-out property <length> requested-tree-width: 256px;
+    callback tree-select(string);
+    callback tree-toggle(string);
+    callback tree-eye(string);
+    callback tree-run(string);
+    callback tree-drop(string, string, string);
+    callback tree-add(string);
+    callback tree-remove();
+    callback folder-name-input(string) -> string;
+    callback folder-rename();
     in-out property <bool> is-new;
     in-out property <image> icon;
     in-out property <bool> has-icon;
@@ -248,7 +266,7 @@ export component EditorPage inherits Rectangle {
     callback reload-script();
     reload-script() => { EditorBridge.reload-script(); }
 
-    property <int> action-focus: -1;
+    private property <bool> confirm-folder-delete;
     background: Theme.surface;
     // Swallow clicks so they do not reach the page below.
     TouchArea { }
@@ -366,67 +384,28 @@ export component EditorPage inherits Rectangle {
                 }
             }
 
-            // Actions.
-            Rectangle {
-                width: 200px;
+            // Actions and selected entry.
+            action-tree-panel := Rectangle {
+                width: min(EditorBridge.requested-tree-width, max(200px, root.width - 660px));
                 border-radius: Theme.corner-large;
                 background: Theme.surface-container-low;
                 VerticalLayout {
                     padding: 8px;
                     spacing: 4px;
-                    SectionTitle {
-                        text: "Actions";
-                        height: 32px;
-                        vertical-alignment: center;
-                    }
-                    action-list := ListView {
+                    SectionTitle { text: "Actions"; height: 32px; vertical-alignment: center; }
+                    ActionTree {
+                        rows: EditorBridge.tree;
+                        selected-key: EditorBridge.selected-key;
+                        editor: true;
                         vertical-stretch: 1;
-                        for action[index] in actions: KeyboardRow {
-                            accessible-label: action.name;
-                            focus-request: root.action-focus == index;
-                            activated => { root.select-action(index); }
-                            moved(delta) => {
-                                root.action-focus = clamp(index + delta, 0, root.actions.length - 1);
-                                root.select-action(root.action-focus);
-                            }
-                            changed focus-request => {
-                                if self.focus-request {
-                                    if self.y + action-list.content-y < 0px { action-list.content-y = -self.y; }
-                                    if self.y + self.height + action-list.content-y > action-list.visible-height {
-                                        action-list.content-y = action-list.visible-height - self.y - self.height;
-                                    }
-                                }
-                            }
-                            height: 40px;
-                            border-radius: 20px;
-                            background: index == selected-action ? Theme.secondary-container
-                                : action-touch.has-hover ? Theme.surface-container-high : transparent;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 8px;
-                                spacing: 8px;
-                                Image {
-                                    source: action.has-image ? action.image : Icons.action-icon(action.icon-name);
-                                    width: 18px;
-                                    height: 18px;
-                                    y: (parent.height - self.height) / 2;
-                                    colorize: action.has-image ? transparent : Theme.on-surface-variant;
-                                }
-                                Text {
-                                    text: action.name;
-                                    color: Theme.on-surface;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                            }
-                            action-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.select-action(index); }
-                            }
-                        }
+                        selected(key) => { EditorBridge.tree-select(key); }
+                        toggled(key) => { EditorBridge.tree-toggle(key); }
+                        eye-toggled(key) => { EditorBridge.tree-eye(key); }
+                        run(id) => { EditorBridge.tree-run(id); }
+                        moved(source, target, placement) => { EditorBridge.tree-drop(source, target, placement); }
                     }
                     HorizontalLayout {
+                        alignment: start;
                         spacing: 2px;
                         SymbolButton {
                             icon: Icons.add;
@@ -435,42 +414,55 @@ export component EditorPage inherits Rectangle {
                             clicked => { add-action-menu.show(); }
                         }
                         SymbolButton {
-                            icon: Icons.expand-more;
-                            tooltip: "Move down";
+                            icon: Icons.folder;
+                            tooltip: "Add group folder";
                             size: 32px;
-                            enabled: action-is-custom;
-                            clicked => { root.move-action(1); }
+                            clicked => { EditorBridge.tree-add("folder"); }
                         }
                         SymbolButton {
-                            icon: Icons.expand-more;
-                            tooltip: "Move up";
+                            icon: Icons.minimize;
+                            tooltip: "Add separator";
                             size: 32px;
-                            enabled: action-is-custom;
-                            transform-rotation: 180deg;
-                            clicked => { root.move-action(-1); }
+                            clicked => { EditorBridge.tree-add("separator"); }
                         }
                         SymbolButton {
                             icon: Icons.delete;
-                            tooltip: "Remove action";
+                            tooltip: "Delete selected entry";
                             size: 32px;
-                            enabled: actions.length > 0;
-                            clicked => { root.remove-action(); }
+                            enabled: EditorBridge.selected-key != "";
+                            clicked => {
+                                if EditorBridge.selected-entry-type == "folder" && EditorBridge.folder-action-count > 0 {
+                                    root.confirm-folder-delete = true;
+                                } else { EditorBridge.tree-remove(); }
+                            }
                         }
                     }
                 }
             }
-
-            // Selected action.
+            PanelSplitter {
+                tooltip: "Drag to resize action panels";
+                dragged(delta) => { EditorBridge.requested-tree-width = clamp(action-tree-panel.width + delta, 200px, max(200px, root.width - 660px)); }
+            }
             Rectangle {
                 horizontal-stretch: 1;
                 border-radius: Theme.corner-large;
                 background: Theme.surface-container-low;
-                if actions.length == 0: Text {
-                    text: "No actions. Use Add action to choose a default or custom action.";
-                    color: Theme.on-surface-variant;
-                    wrap: word-wrap;
+                if EditorBridge.selected-entry-type == "folder": VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    alignment: start;
+                    FieldLabel { text: "Folder name"; }
+                    TextField {
+                        text <=> EditorBridge.folder-name;
+                        edited(text) => { EditorBridge.folder-name = EditorBridge.folder-name-input(text); }
+                    }
+                    PillButton {
+                        text: "Rename folder";
+                        style: "tonal";
+                        clicked => { EditorBridge.folder-rename(); }
+                    }
                 }
-                if actions.length > 0: ScrollView {
+                if EditorBridge.selected-entry-type == "action": ScrollView {
                     VerticalLayout {
                         padding: 16px;
                         spacing: 8px;
@@ -566,6 +558,20 @@ export component EditorPage inherits Rectangle {
                             model: ["Ask", "Reject", "Stop and restart", "Run in parallel"];
                             current-index <=> when-running-index;
                         }
+                        FieldLabel { text: "Child processes after the script exits"; }
+                        Dropdown {
+                            accessible-label: "Child processes after the script exits";
+                            model: ["Wait for all processes", "Terminate child processes", "Keep child processes running"];
+                            current-index <=> EditorBridge.child-processes-index;
+                        }
+                        if action-is-custom: HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Show steady running indicator"; horizontal-stretch: 1; }
+                            ToggleSwitch {
+                                accessible-label: "Show steady running indicator";
+                                checked <=> EditorBridge.persistent;
+                            }
+                        }
                         FieldLabel { text: "History retention"; }
                         ConnectedButtonGroup {
                             labels: ["Off", "Last N", "Forever"];
@@ -582,6 +588,26 @@ export component EditorPage inherits Rectangle {
             }
         }
     }
+    if confirm-folder-delete: DialogFrame {
+        title: "Delete folder?";
+        dismissed => { root.confirm-folder-delete = false; }
+        Text {
+            text: "Delete this folder and its " + EditorBridge.folder-action-count + " actions?";
+            wrap: word-wrap;
+            color: Theme.on-surface;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            PillButton { text: "Cancel"; clicked => { root.confirm-folder-delete = false; } }
+            PillButton {
+                text: "Delete";
+                style: "danger";
+                clicked => { root.confirm-folder-delete = false; EditorBridge.tree-remove(); }
+            }
+        }
+    }
+
     add-action-menu := PopupWindow {
         x: 280px;
         y: max(0px, root.height - 210px);

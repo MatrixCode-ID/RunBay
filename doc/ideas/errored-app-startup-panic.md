@@ -1,7 +1,7 @@
 # Startup panic when an app definition fails to load
 
 - Date: 2026-12-02.
-- Status: discussion.
+- Status: planned.
 
 ## Observed behavior
 
@@ -29,13 +29,20 @@ crash the whole UI instead of showing an errored card as intended.
 
 No code has been changed for this finding.
 
-Suggested fix: sort by a total key, for example valid apps first by
-`(order, lowercase name, id)` and errored apps after them by id, and add a test
-that loads a store containing an invalid `app.json` among valid apps.
+- 2026-12-03: The user decided that valid apps sharing an `order` are sorted
+  by name and RunBay persists distinct `order` values in that sequence.
+  Apply the repair within the affected group, where users can later change the
+  saved sequence using the existing manual reorder controls.
 
-Open question: whether other startup paths should also degrade (log and skip)
-rather than panic on unexpected data.
+- 2026-12-03: The user approved putting errored cards below valid cards. Use a
+  total key with valid apps first by `(order, lowercase name, id)` and errored
+  apps after them by ID. Cover invalid and valid definitions in the same store
+  in the regression test.
+
+- 2026-12-03: Log other recoverable startup errors and continue when the
+  affected operation can safely be skipped.
 
 ## Plan
 
-None yet.
+2026-12-03: The user added this issue to the
+[focus plan](../../plan/unexecuted/action-groups-single-use-and-agent-connection.md#8-reported-issues-in-scope).

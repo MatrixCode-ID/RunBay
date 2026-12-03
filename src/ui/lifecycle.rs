@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, PhysicalPosition, PhysicalSize};
+use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize, VecModel};
 
 use super::{Controller, convert, with_controller};
 use crate::data::{LoadedApp, Mode, WindowRect};
@@ -38,6 +38,80 @@ pub(super) fn chrome_event(kind: Kind, event: Event) {
 }
 
 impl Controller {
+    pub(super) fn bind_action_trees(self: &Rc<Self>) {
+        for bridge in [
+            self.ui().global::<crate::ActionTreeBridge>(),
+            self.modes.compact.global::<crate::ActionTreeBridge>(),
+            self.modes.popup.global::<crate::ActionTreeBridge>(),
+        ] {
+            let weak = Rc::downgrade(self);
+            bridge.on_toggle(move |app, folder| {
+                if let Some(c) = weak.upgrade()
+                    && let Some(crate::data::EntryKey::Folder(path)) =
+                        convert::parse_entry_key(&folder)
+                {
+                    c.toggle_action_folder(&app, &path);
+                }
+            });
+            let weak = Rc::downgrade(self);
+            bridge.on_filter(move |app, text| {
+                if let Some(c) = weak.upgrade() {
+                    let old = c
+                        .state
+                        .borrow_mut()
+                        .action_filters
+                        .insert(app.to_string(), text.to_string());
+                    if old.as_deref().unwrap_or_default() != text.as_str() {
+                        c.refresh_action_tree(&app);
+                    }
+                }
+            });
+        }
+    }
+
+    pub(super) fn toggle_action_folder(&self, app: &str, folder: &str) {
+        let expanded = {
+            let mut state = self.state.borrow_mut();
+            let expanded = state.expanded_folders.entry(app.into()).or_default();
+            if !expanded.remove(folder) {
+                expanded.insert(folder.into());
+            }
+            state.expanded_folders.clone()
+        };
+        let mut window_state = self.store.load_window_state();
+        window_state.expanded_folders = expanded;
+        if let Err(error) = self.store.save_window_state(&window_state) {
+            log::warn!("cannot save action folder expansion: {error:#}");
+        }
+        self.refresh_action_tree(app);
+    }
+
+    fn refresh_action_tree(&self, app: &str) {
+        let Some(definition) = self.app(app) else {
+            return;
+        };
+        let model = self.ui().get_apps();
+        let Some(rows) = model.as_any().downcast_ref::<VecModel<crate::AppRow>>() else {
+            return;
+        };
+        let Some((index, row)) = rows.iter().enumerate().find(|(_, row)| row.id == app) else {
+            return;
+        };
+        let state = self.state.borrow();
+        let updated = self.app_row(
+            &definition,
+            row.group_header.to_string(),
+            state
+                .history
+                .get(app)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            state.displayed.as_deref(),
+        );
+        drop(state);
+        rows.set_row_data(index, updated);
+    }
+
     /// Apply native policy only once the backend has actually created each HWND.
     pub(super) fn bind_native_windows(&self) {
         let ui = self.ui();

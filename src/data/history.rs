@@ -220,7 +220,7 @@ impl History {
                 keep[i] = false;
             }
         }
-        for action in &app.actions {
+        for action in &app.actions.items {
             let indices: Vec<usize> = records
                 .iter()
                 .enumerate()

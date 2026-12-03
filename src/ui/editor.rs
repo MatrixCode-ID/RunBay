@@ -9,11 +9,11 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::{Controller, convert};
 use crate::data::{
-    ACTION_ICONS, ActionDef, ActionKind, AppDef, Group, Groups, Retention, Shell, WhenRunning,
-    icon_extension, ids,
+    ACTION_ICONS, ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey, Group,
+    Groups, Retention, Shell, Visibility, WhenRunning, action_tree, icon_extension, ids,
 };
 use crate::platform;
-use crate::{EditorAction, EditorBridge, EnvRow};
+use crate::{ActionButton, ActionTreeRow, EditorAction, EditorBridge, EnvRow};
 
 /// Change of the icon in the draft.
 #[derive(Clone)]
@@ -28,6 +28,7 @@ pub struct Draft {
     is_new: bool,
     scripts: HashMap<String, String>,
     selected: usize,
+    selected_structure: Option<EntryKey>,
     icon: Option<IconChange>,
     /// Pending custom image changes per action id.
     action_icons: HashMap<String, IconChange>,
@@ -36,27 +37,124 @@ pub struct Draft {
 }
 
 impl Draft {
+    fn selection(&self) -> Option<EntryKey> {
+        self.selected_structure.clone().or_else(|| {
+            self.app
+                .actions
+                .items
+                .get(self.selected)
+                .map(|action| EntryKey::Action(action.id.clone()))
+        })
+    }
+
+    fn select(&mut self, key: EntryKey) {
+        match key {
+            EntryKey::Action(id) => {
+                if let Some(index) = self
+                    .app
+                    .actions
+                    .items
+                    .iter()
+                    .position(|action| action.id == id)
+                {
+                    self.selected = index;
+                    self.selected_structure = None;
+                }
+            }
+            key => self.selected_structure = Some(key),
+        }
+    }
+
+    fn selected_folder(&mut self) -> String {
+        let Some(key) = self.selection() else {
+            return "/".into();
+        };
+        self.app
+            .actions
+            .position_mut(&key)
+            .map_or_else(|| "/".into(), |position| position.path.clone())
+    }
+
     fn add_action(&mut self, kind: ActionKind, settings: &crate::data::Settings) -> Result<()> {
         if kind != ActionKind::Custom && self.app.action_of(kind).is_some() {
             bail!("the app already has a {kind:?} action");
         }
         let mut action = ActionDef::new(kind, settings);
+        let path = self.selected_folder();
+        action.position.index = Some(self.app.actions.next_index(&path));
+        action.position.path = path;
         action.id = ids::unique_slug(&action.id, |id| self.app.action(id).is_some());
         if kind != ActionKind::BuildRun {
             self.scripts.insert(action.id.clone(), String::new());
         }
-        self.app.actions.push(action);
-        self.selected = self.app.actions.len() - 1;
+        self.app.actions.items.push(action);
+        self.selected = self.app.actions.items.len() - 1;
+        self.selected_structure = None;
         Ok(())
     }
 
     fn remove_selected(&mut self) {
-        if self.selected < self.app.actions.len() {
-            let removed = self.app.actions.remove(self.selected);
-            self.scripts.remove(&removed.id);
-            self.action_icons.remove(&removed.id);
-            self.selected = self.selected.min(self.app.actions.len().saturating_sub(1));
+        if let Some(key) = self.selection() {
+            for removed in self.app.actions.remove(&key) {
+                self.scripts.remove(&removed.id);
+                self.action_icons.remove(&removed.id);
+            }
+            self.selected = self
+                .selected
+                .min(self.app.actions.items.len().saturating_sub(1));
+            self.selected_structure = None;
         }
+    }
+
+    fn add_structure(&mut self, kind: &str) -> Result<()> {
+        let selection = self.selection();
+        let path = self.selected_folder();
+        if kind == "folder" {
+            let folders = self.app.actions.all_folders();
+            let base = path.trim_end_matches('/');
+            let path = (1..)
+                .map(|number| {
+                    if number == 1 {
+                        format!("{base}/New folder")
+                    } else {
+                        format!("{base}/New folder {number}")
+                    }
+                })
+                .find(|path| !folders.contains_key(path))
+                .unwrap();
+            let index = self.app.actions.next_index(action_tree::parent(&path));
+            self.app.actions.folders.insert(
+                path.clone(),
+                ActionPosition {
+                    path: path.clone(),
+                    index: Some(index),
+                    visible: true,
+                },
+            );
+            self.select(EntryKey::Folder(path));
+        } else {
+            let path = match &selection {
+                Some(EntryKey::Folder(path)) => action_tree::parent(path).to_owned(),
+                _ => path,
+            };
+            let index = self.app.actions.next_index(&path);
+            let key = EntryKey::Separator(path.clone(), index);
+            self.app.actions.separators.push(ActionPosition {
+                path: path.clone(),
+                index: Some(index),
+                visible: true,
+            });
+            let key = if let Some(target) = selection {
+                self.app
+                    .actions
+                    .move_entry(&key, &target, "after")
+                    .map_err(anyhow::Error::msg)?
+            } else {
+                key
+            };
+            self.select(key);
+        }
+        Ok(())
     }
 }
 
@@ -165,6 +263,7 @@ impl Controller {
         };
         let scripts = app
             .actions
+            .items
             .iter()
             .filter(|a| a.kind != ActionKind::BuildRun)
             .map(|a| {
@@ -186,6 +285,7 @@ impl Controller {
             is_new,
             scripts,
             selected: 0,
+            selected_structure: None,
             icon: None,
             action_icons: HashMap::new(),
         };
@@ -274,9 +374,90 @@ impl Controller {
         let g = ui.global::<EditorBridge>();
         let editor = self.editor.borrow();
         let Some(d) = editor.as_ref() else { return };
+        let selected = d.selection();
+        let expanded = self.state.borrow();
+        let active = self.manager.active_for_app(&d.app.id);
+        let mut tree = convert::action_tree_rows(
+            &d.app.actions,
+            expanded.expanded_folders.get(&d.app.id),
+            None,
+            |id| {
+                let Some(action) = d.app.action(id) else {
+                    return ActionButton::default();
+                };
+                let image = self.draft_action_image(d, action);
+                let running = active
+                    .iter()
+                    .filter(|run| run.info().action_id == id)
+                    .map(|run| run.info())
+                    .collect::<Vec<_>>();
+                let saved = self.app(&d.app.id);
+                let enabled = saved
+                    .as_ref()
+                    .and_then(|app| {
+                        app.action(id).map(|action| {
+                            if action.kind == ActionKind::BuildRun {
+                                [ActionKind::Build, ActionKind::Run].iter().all(|kind| {
+                                    app.action_of(*kind).is_some_and(|dep| dep.script.is_some())
+                                })
+                            } else {
+                                action.script.is_some()
+                            }
+                        })
+                    })
+                    .unwrap_or(false);
+                ActionButton {
+                    id: id.into(),
+                    name: action.name.clone().into(),
+                    icon_name: action.icon_name().into(),
+                    has_image: image.is_some(),
+                    image: image.unwrap_or_default(),
+                    enabled,
+                    status: if running.is_empty() { "" } else { "running" }.into(),
+                    busy: running.iter().any(crate::runner::RunInfo::is_busy),
+                    agent: running.iter().any(|run| run.agent.is_some()),
+                    ..ActionButton::default()
+                }
+            },
+        );
+        tree.retain(|row| row.shown);
+        drop(expanded);
+        let model = g.get_tree();
+        if let Some(rows) = model.as_any().downcast_ref::<VecModel<ActionTreeRow>>()
+            && rows.row_count() == tree.len()
+        {
+            for (index, row) in tree.into_iter().enumerate() {
+                if rows.row_data(index).as_ref() != Some(&row) {
+                    rows.set_row_data(index, row);
+                }
+            }
+        } else {
+            g.set_tree(ModelRc::new(VecModel::from(tree)));
+        }
+        g.set_selected_key(
+            selected
+                .as_ref()
+                .map(convert::entry_key)
+                .unwrap_or_default()
+                .into(),
+        );
+        g.set_selected_entry_type(
+            match &selected {
+                Some(EntryKey::Action(_)) => "action",
+                Some(EntryKey::Folder(path)) => {
+                    g.set_folder_name(d.app.actions.name(&EntryKey::Folder(path.clone())).into());
+                    g.set_folder_action_count(d.app.actions.counts(path).0 as i32);
+                    "folder"
+                }
+                Some(EntryKey::Separator(..)) => "separator",
+                None => "",
+            }
+            .into(),
+        );
         let actions = d
             .app
             .actions
+            .items
             .iter()
             .map(|a| {
                 let image = self.draft_action_image(d, a);
@@ -309,7 +490,13 @@ impl Controller {
         g.set_can_add_build(d.app.action_of(ActionKind::Build).is_none());
         g.set_can_add_run(d.app.action_of(ActionKind::Run).is_none());
         g.set_can_add_build_run(d.app.action_of(ActionKind::BuildRun).is_none());
-        let Some(action) = d.app.actions.get(d.selected) else {
+        let Some(action) = d
+            .app
+            .actions
+            .items
+            .get(d.selected)
+            .filter(|_| d.selected_structure.is_none())
+        else {
             g.set_selected_action(-1);
             g.set_action_is_custom(false);
             g.set_action_has_script_file(false);
@@ -341,6 +528,12 @@ impl Controller {
         g.set_action_working_directory(action.working_directory.clone().unwrap_or_default().into());
         d.action_env.set_vec(env_rows(&action.env));
         g.set_when_running_index(when_running_index(action.when_running));
+        g.set_child_processes_index(match action.child_processes {
+            ChildProcesses::Wait => 0,
+            ChildProcesses::Terminate => 1,
+            ChildProcesses::Keep => 2,
+        });
+        g.set_persistent(action.persistent);
         let (index, count) = retention_controls(action.retention);
         g.set_retention_index(index);
         g.set_retention_count(count.into());
@@ -359,7 +552,10 @@ impl Controller {
         let Some(d) = editor.as_mut() else {
             return Ok(());
         };
-        let Some(action) = d.app.actions.get_mut(d.selected) else {
+        if d.selected_structure.is_some() {
+            return Ok(());
+        }
+        let Some(action) = d.app.actions.items.get_mut(d.selected) else {
             return Ok(());
         };
         let env = env_of(&d.action_env)?;
@@ -379,6 +575,12 @@ impl Controller {
         }
         let dir = g.get_action_working_directory().trim().to_string();
         action.working_directory = (!dir.is_empty()).then_some(dir);
+        action.child_processes = match g.get_child_processes_index() {
+            1 => ChildProcesses::Terminate,
+            2 => ChildProcesses::Keep,
+            _ => ChildProcesses::Wait,
+        };
+        action.persistent = action.kind == ActionKind::Custom && g.get_persistent();
         action.env = env;
         action.when_running = when_running_of(g.get_when_running_index());
         action.retention = retention?;
@@ -449,7 +651,7 @@ impl Controller {
                     ));
                 }
                 if let Some(d) = c.editor.borrow_mut().as_mut()
-                    && let Some(action) = d.app.actions.get(d.selected)
+                    && let Some(action) = d.app.actions.items.get(d.selected)
                 {
                     d.action_icons
                         .insert(action.id.clone(), IconChange::Set(path));
@@ -462,7 +664,7 @@ impl Controller {
                 return c.editor_error(e);
             }
             if let Some(d) = c.editor.borrow_mut().as_mut()
-                && let Some(action) = d.app.actions.get(d.selected)
+                && let Some(action) = d.app.actions.items.get(d.selected)
             {
                 d.action_icons.insert(action.id.clone(), IconChange::Remove);
             }
@@ -498,6 +700,103 @@ impl Controller {
             }
             c.load_selected_action();
         });
+        g.on_folder_name_input(|text| {
+            text.chars()
+                .filter(|c| !matches!(c, '/' | '\\') && !c.is_ascii_control())
+                .skip_while(|c| c.is_whitespace())
+                .take(64)
+                .collect::<String>()
+                .into()
+        });
+        let weak = Rc::downgrade(self);
+        let with_key = move |f: fn(&Controller, SharedString)| {
+            let weak = weak.clone();
+            move |key| {
+                if let Some(c) = weak.upgrade() {
+                    f(&c, key);
+                }
+            }
+        };
+        g.on_tree_add(with_key(|c, kind| {
+            c.edit_tree(|draft| draft.add_structure(&kind));
+        }));
+        g.on_tree_remove(with(|c| {
+            c.edit_tree(|draft| {
+                draft.remove_selected();
+                Ok(())
+            });
+        }));
+        g.on_tree_select(with_key(|c, key| {
+            if let Some(key) = convert::parse_entry_key(&key) {
+                c.edit_tree(|draft| {
+                    draft.select(key);
+                    Ok(())
+                });
+            }
+        }));
+        g.on_tree_eye(with_key(|c, key| {
+            if let Some(key) = convert::parse_entry_key(&key) {
+                c.edit_tree(|draft| {
+                    let shown = draft.app.actions.visibility(&key) != Visibility::Visible;
+                    draft.app.actions.set_visible(&key, shown);
+                    Ok(())
+                });
+            }
+        }));
+        g.on_tree_toggle(with_key(|c, key| {
+            let Some(EntryKey::Folder(path)) = convert::parse_entry_key(&key) else {
+                return;
+            };
+            let app = c.editor.borrow().as_ref().map(|draft| draft.app.id.clone());
+            if let Some(app) = app {
+                c.toggle_action_folder(&app, &path);
+                c.load_selected_action();
+            }
+        }));
+        g.on_tree_run(with_key(|c, id| {
+            let app = c.editor.borrow().as_ref().map(|draft| draft.app.id.clone());
+            if let Some(app) = app {
+                c.start(crate::runner::RunRequest::ui(&app, &id));
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        g.on_tree_drop(move |source, target, placement| {
+            let Some(c) = weak.upgrade() else { return };
+            if let (Some(source), Some(target)) = (
+                convert::parse_entry_key(&source),
+                convert::parse_entry_key(&target),
+            ) {
+                c.edit_tree(|draft| {
+                    let key = draft
+                        .app
+                        .actions
+                        .move_entry(&source, &target, &placement)
+                        .map_err(anyhow::Error::msg)?;
+                    draft.select(key);
+                    Ok(())
+                });
+            }
+        });
+        g.on_folder_rename(with(|c| {
+            let name = c.ui().global::<EditorBridge>().get_folder_name();
+            c.edit_tree(|draft| {
+                let Some(EntryKey::Folder(path)) = draft.selection() else {
+                    return Ok(());
+                };
+                let new_path = format!(
+                    "{}/{}",
+                    action_tree::parent(&path).trim_end_matches('/'),
+                    name.trim_end()
+                );
+                draft
+                    .app
+                    .actions
+                    .rename_folder(&path, &new_path)
+                    .map_err(anyhow::Error::msg)?;
+                draft.select(EntryKey::Folder(new_path));
+                Ok(())
+            });
+        }));
         g.on_remove_action(with(|c| {
             if let Some(d) = c.editor.borrow_mut().as_mut() {
                 d.remove_selected();
@@ -512,6 +811,7 @@ impl Controller {
                 let action_id = d
                     .app
                     .actions
+                    .items
                     .get(d.selected)
                     .context("no selected action")?
                     .id
@@ -548,7 +848,7 @@ impl Controller {
             let editor = c.editor.borrow();
             if let Some(d) = editor.as_ref()
                 && let Some(app) = c.app(&d.app.id)
-                && let Some(action) = d.app.actions.get(d.selected)
+                && let Some(action) = d.app.actions.items.get(d.selected)
             {
                 let action_id = action.id.clone();
                 let text = c.store.read_script(&app, &action_id);
@@ -565,7 +865,9 @@ impl Controller {
                     return c.editor_error(e);
                 }
                 if let Some(d) = c.editor.borrow_mut().as_mut() {
-                    d.selected = (index.max(0) as usize).min(d.app.actions.len().saturating_sub(1));
+                    d.selected =
+                        (index.max(0) as usize).min(d.app.actions.items.len().saturating_sub(1));
+                    d.selected_structure = None;
                 }
                 c.load_selected_action();
             }
@@ -582,12 +884,13 @@ impl Controller {
                     if target >= 0
                         && d.app
                             .actions
+                            .items
                             .get(d.selected)
                             .is_some_and(|a| a.kind == ActionKind::Custom)
-                        && (target as usize) < d.app.actions.len()
-                        && d.app.actions[target as usize].kind == ActionKind::Custom
+                        && (target as usize) < d.app.actions.items.len()
+                        && d.app.actions.items[target as usize].kind == ActionKind::Custom
                     {
-                        d.app.actions.swap(d.selected, target as usize);
+                        d.app.actions.items.swap(d.selected, target as usize);
                         d.selected = target as usize;
                     }
                 }
@@ -645,6 +948,19 @@ impl Controller {
         }
     }
 
+    fn edit_tree(&self, edit: impl FnOnce(&mut Draft) -> Result<()>) {
+        let result = self.commit_action().and_then(|()| {
+            if let Some(draft) = self.editor.borrow_mut().as_mut() {
+                edit(draft)?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => self.load_selected_action(),
+            Err(error) => self.editor_error(error),
+        }
+    }
+
     /// Validates the draft and writes it to disk.
     fn save_editor(&self) -> Result<()> {
         self.commit_action()?;
@@ -678,20 +994,14 @@ impl Controller {
             _ => Shell::Auto,
         };
         app.env = env;
-        app.actions = d
-            .app
-            .actions
-            .iter()
-            .map(|a| {
-                let mut a = a.clone();
-                let old = previous.action(&a.id);
-                a.script = old.and_then(|p| p.script.clone());
-                a.icon_file = old.and_then(|p| p.icon_file.clone());
-                a
-            })
-            .collect();
+        app.actions = d.app.actions.clone();
+        for action in &mut app.actions.items {
+            let old = previous.action(&action.id);
+            action.script = old.and_then(|p| p.script.clone());
+            action.icon_file = old.and_then(|p| p.icon_file.clone());
+        }
         app.validate().map_err(anyhow::Error::msg)?;
-        for old in &previous.actions {
+        for old in &previous.actions.items {
             if app.action(&old.id).is_none()
                 && self.manager.active_for_app(&app.id).iter().any(|run| {
                     let info = run.info();
@@ -710,7 +1020,7 @@ impl Controller {
             }
         }
         // Scripts and images of removed actions.
-        for old in &previous.actions {
+        for old in &previous.actions.items {
             if app.action(&old.id).is_none() {
                 if let Some(path) = self.store.script_path(&previous, &old.id) {
                     let _ = std::fs::remove_file(path);
@@ -1140,6 +1450,7 @@ mod tests {
             is_new: true,
             scripts: HashMap::from([("build".into(), "old script".into())]),
             selected: 0,
+            selected_structure: None,
             icon: None,
             action_icons: HashMap::new(),
             app_env: Rc::new(VecModel::default()),
@@ -1148,7 +1459,7 @@ mod tests {
         for _ in 0..3 {
             draft.remove_selected();
         }
-        assert!(draft.app.actions.is_empty());
+        assert!(draft.app.actions.items.is_empty());
         assert!(draft.scripts.is_empty());
         draft.remove_selected();
         draft.app.validate().unwrap();
@@ -1161,7 +1472,7 @@ mod tests {
             assert!(draft.add_action(kind, &settings).is_err());
         }
         draft.add_action(ActionKind::Custom, &settings).unwrap();
-        draft.app.actions[draft.selected].id = "custom-build".into();
+        draft.app.actions.items[draft.selected].id = "custom-build".into();
         draft.app.validate().unwrap();
     }
 

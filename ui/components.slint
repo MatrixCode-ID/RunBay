@@ -1,8 +1,8 @@
 // Shared building blocks: icon buttons, status badges, chips, avatars, and dialogs.
 
 import { Theme, Icons } from "theme.slint";
-import { ListView } from "std-widgets.slint";
-import { OutputRow, ActionButton, AppDrag } from "types.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { OutputRow, ActionTreeRow, ActionTreeBridge, AppRow, AppDrag } from "types.slint";
 
 // Shared keyboard focus indicator. List rows use an inward offset of -3px.
 export component FocusRing inherits Rectangle {
@@ -1026,6 +1026,8 @@ export component StatusBadge inherits Rectangle {
     if status != "running" || busy: Image {
         width: size;
         height: size;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
         source: status == "running" ? Icons.running
             : status == "success" ? Icons.success
             : status == "failed" ? Icons.failed
@@ -1149,6 +1151,7 @@ export component SymbolButton inherits Rectangle {
     in property <bool> window-active: true;
     in property <bool> active;
     in property <bool> agent;
+    out property <bool> hovered: touch.has-hover;
     in property <string> status;
     in property <bool> busy;
     in property <length> size: 36px;
@@ -1432,70 +1435,436 @@ export component PillButton inherits Rectangle {
     }
 }
 
-// Every action gets a direct icon until the available row width is exhausted.
+// An 8 px panel divider with a visible grip and a stable pointer offset.
+export component PanelSplitter inherits Rectangle {
+    callback dragged(length);
+    in property <string> tooltip;
+    width: 8px;
+    background: Theme.surface-container;
+    accessible-role: none;
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 2px;
+        height: 32px;
+        border-radius: 1px;
+        background: touch.pressed || touch.has-hover ? Theme.primary : Theme.outline;
+    }
+    touch := TouchArea {
+        private property <length> grab-offset;
+        mouse-cursor: ew-resize;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                self.grab-offset = self.mouse-x;
+            }
+        }
+        moved => { if self.pressed { root.dragged(self.mouse-x - self.grab-offset); } }
+    }
+    Tooltip { TooltipContent { text: root.tooltip; } }
+}
+
+// Shared keyboard, scrolling, status and row layout for the editor and More.
+export component ActionTree inherits Rectangle {
+    in property <[ActionTreeRow]> rows;
+    in property <string> selected-key;
+    in property <bool> editor;
+    in property <length> bar-limit: -1px;
+    in property <bool> searching;
+    callback selected(string);
+    callback toggled(string);
+    callback eye-toggled(string);
+    callback run(string);
+    callback moved(string, string, string);
+    callback dismissed();
+    private property <int> focused: -1;
+    private property <int> focus-revision;
+    private property <string> drag-source;
+    private property <length> drag-x;
+    private property <length> drag-y;
+    private property <string> drop-target;
+    private property <string> drop-zone;
+
+    pure function includes(index: int) -> bool {
+        return index >= 0 && index < root.rows.length && root.rows[index].shown
+            && (root.editor || root.searching || !root.rows[index].top-level || root.rows[index].entry-type == "folder"
+                || root.rows[index].action.bar-offset * 1px + (root.rows[index].entry-type == "separator" ? 8px : 32px) > root.bar-limit);
+    }
+
+    scroll := ScrollView {
+        width: root.width;
+        height: root.height;
+        content-width: self.visible-width;
+        content-height: rows-layout.preferred-height;
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: as-needed;
+        rows-layout := VerticalLayout {
+            width: scroll.visible-width;
+            height: self.preferred-height;
+            padding: 2px;
+            alignment: start;
+            for row[index] in root.rows: Rectangle {
+                private property <bool> folder: row.entry-type == "folder";
+                private property <bool> separator: row.entry-type == "separator";
+                private property <bool> included: root.includes(index);
+                private property <bool> focused-row: root.focused == index;
+                private property <int> focus-request: self.focused-row ? root.focus-revision : -1;
+                private property <bool> drag-target: root.drag-source != "" && root.drop-target == row.key;
+                height: !included ? 0px : separator ? 9px : 36px;
+                visible: included;
+                border-radius: 10px;
+                background: (drag-target && root.drop-zone == "into") || root.selected-key == row.key
+                    ? Theme.secondary-container : row-touch.has-hover || keys.has-focus ? Theme.surface-container-high : transparent;
+
+                changed focus-request => {
+                    if self.focused-row && self.included {
+                        keys.focus();
+                        let relative-y = self.absolute-position.y - scroll.absolute-position.y;
+                        if relative-y < 0px { scroll.content-y += -relative-y; }
+                        if relative-y + self.height > scroll.height {
+                            scroll.content-y -= relative-y + self.height - scroll.height;
+                        }
+                    }
+                }
+                changed included => {
+                    if self.focused-row && !self.included { root.focused = -1; }
+                }
+                private property <length> drag-local-y: root.drag-y - self.absolute-position.y;
+                changed drag-local-y => {
+                    if root.drag-source != "" && self.included && self.drag-local-y >= 0px && self.drag-local-y < self.height {
+                        root.drop-target = row.key;
+                        root.drop-zone = self.folder && self.drag-local-y >= 9px && self.drag-local-y <= 27px
+                            ? "into" : self.drag-local-y < self.height / 2 ? "before" : "after";
+                    }
+                }
+                if separator: Rectangle {
+                    x: 8px + min(12, row.depth) * 20px;
+                    width: max(0px, parent.width - self.x - 8px);
+                    y: (parent.height - 1px) / 2;
+                    height: 1px;
+                    background: Theme.outline;
+                }
+                if !separator: HorizontalLayout {
+                    padding-left: 8px + min(12, row.depth) * 20px;
+                    padding-right: 4px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 20px;
+                        if folder: Image {
+                            source: row.expanded ? Icons.expand-more : Icons.chevron-right;
+                            width: 20px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.on-surface-variant;
+                        }
+                        if folder: TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.focused = index;
+                                root.focus-revision += 1;
+                                if root.editor { root.selected(row.key); }
+                                root.toggled(row.key);
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 20px;
+                        Image {
+                            source: folder ? (row.expanded ? Icons.folder-open : Icons.folder)
+                                : row.action.has-image ? row.action.image : Icons.action-icon(row.action.icon-name);
+                            width: 20px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            colorize: row.action.has-image ? transparent : Theme.on-surface-variant;
+                            opacity: root.editor && row.eye == "hidden" ? 0.45 : 1;
+                        }
+                    }
+                    Text {
+                        text: row.action.name;
+                        color: Theme.on-surface;
+                        font-size: Theme.label-large;
+                        opacity: root.editor && row.eye == "hidden" ? 0.5 : 1;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if folder: Text {
+                        text: row.count + "";
+                        color: Theme.on-surface-variant;
+                        font-size: Theme.label-small;
+                        vertical-alignment: center;
+                    }
+                    if row.action.status == "running": Rectangle {
+                        width: 18px;
+                        StatusBadge {
+                            width: 18px;
+                            size: 16px;
+                            y: (parent.height - self.height) / 2;
+                            status: row.action.status;
+                            busy: row.action.busy;
+                            agent: row.action.agent;
+                        }
+                    }
+                    if !folder: SymbolButton {
+                        size: 24px;
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.action-icon("play_arrow");
+                        icon-size: 16px;
+                        tooltip: "Run " + row.action.name;
+                        enabled: row.action.enabled;
+                        clicked => { root.run(row.action.id); }
+                    }
+                    if root.editor: Rectangle {
+                        width: 28px;
+                        SymbolButton {
+                            size: 28px;
+                            y: (parent.height - self.height) / 2;
+                            icon: row.eye == "hidden" ? Icons.visibility-off : Icons.visibility;
+                            icon-size: 18px;
+                            opacity: row.eye == "mixed" ? 0.6
+                                : row.eye != "visible" || row-touch.has-hover || keys.has-focus || self.hovered ? 1 : 0;
+                            tooltip: row.eye == "visible" ? "Hide from card" : "Show on card";
+                            clicked => { root.eye-toggled(row.key); }
+                        }
+                        if row.eye == "mixed": Rectangle {
+                            x: 21px;
+                            y: 9px;
+                            width: 5px;
+                            height: 5px;
+                            border-radius: 3px;
+                            background: Theme.primary;
+                        }
+                    }
+                }
+                row-touch := TouchArea {
+                    x: separator ? 0px : 52px + min(12, row.depth) * 20px;
+                    width: max(0px, parent.width - self.x - (separator ? 0px : root.editor ? 68px : 36px));
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.focused = index;
+                        root.focus-revision += 1;
+                        if root.editor { root.selected(row.key); }
+                        else if folder { root.toggled(row.key); }
+                        else if !separator && row.action.enabled { root.run(row.action.id); }
+                    }
+                }
+                if root.editor: TouchArea {
+                    x: 32px + min(12, row.depth) * 20px;
+                    width: 20px;
+                    height: parent.height;
+                    mouse-cursor: self.pressed ? grabbing : grab;
+                    private property <length> origin;
+                    clicked => { root.focused = index; root.focus-revision += 1; root.selected(row.key); }
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                            self.origin = self.mouse-y;
+                        }
+                        if event.kind == PointerEventKind.cancel { root.drag-source = ""; }
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && root.drag-source != "" {
+                            let source = root.drag-source;
+                            root.drag-source = "";
+                            if root.drag-x >= scroll.absolute-position.x && root.drag-x < scroll.absolute-position.x + scroll.width
+                                && root.drag-y >= scroll.absolute-position.y && root.drag-y < scroll.absolute-position.y + scroll.height
+                                && root.drop-target != "" && source != root.drop-target {
+                                root.moved(source, root.drop-target, root.drop-zone);
+                            }
+                        }
+                    }
+                    moved => {
+                        if self.pressed && (root.drag-source != "" || abs(self.mouse-y - self.origin) >= 6px) {
+                            root.drag-source = row.key;
+                            root.drag-x = self.absolute-position.x + self.mouse-x;
+                            root.drag-y = self.absolute-position.y + self.mouse-y;
+                        }
+                    }
+                }
+                if drag-target && root.drop-zone != "into": Rectangle {
+                    y: root.drop-zone == "before" ? 0px : parent.height - 2px;
+                    height: 2px;
+                    background: Theme.primary;
+                }
+                FocusRing {
+                    width: parent.width + 2 * self.offset;
+                    height: parent.height + 2 * self.offset;
+                    active: keys.has-focus;
+                    radius: 10px;
+                    offset: -3px;
+                }
+                keys := FocusScope {
+                    enabled: included;
+                    focus-on-click: false;
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            if root.drag-source != "" { root.drag-source = ""; }
+                            else { root.dismissed(); }
+                            return accept;
+                        }
+                        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                            if folder && row.expanded == (event.text == Key.LeftArrow) { root.toggled(row.key); }
+                            return accept;
+                        }
+                        if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                            let candidate = index + (event.text == Key.UpArrow ? -1 : 1);
+                            if root.includes(candidate) {
+                                root.focused = candidate;
+                                root.focus-revision += 1;
+                                if root.editor { root.selected(root.rows[candidate].key); }
+                            }
+                            return accept;
+                        }
+                        if event.text == Key.Space && root.editor && !separator {
+                            root.eye-toggled(row.key);
+                            return accept;
+                        }
+                        if event.text == Key.Return {
+                            if folder { root.toggled(row.key); }
+                            else if !separator && row.action.enabled { root.run(row.action.id); }
+                            else if root.editor { root.selected(row.key); }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+        }
+    }
+    Timer {
+        interval: 40ms;
+        running: root.drag-source != "" && root.drag-x >= scroll.absolute-position.x
+            && root.drag-x < scroll.absolute-position.x + scroll.width
+            && (root.drag-y < scroll.absolute-position.y + 24px || root.drag-y > scroll.absolute-position.y + scroll.height - 24px);
+        triggered => {
+            scroll.content-y = clamp(scroll.content-y + (root.drag-y < scroll.absolute-position.y + 24px ? 12px : -12px),
+                min(0px, scroll.height - scroll.content-height), 0px);
+        }
+    }
+}
+
+export component HiddenRunChip inherits Rectangle {
+    in property <AppRow> app;
+    callback clicked();
+    width: max(32px, count.preferred-width + 26px);
+    height: 26px;
+    border-radius: 13px;
+    background: app.hidden-agent ? Theme.tertiary-container : Theme.primary-container;
+    property <color> ink: app.hidden-agent ? Theme.on-tertiary-container : Theme.on-primary-container;
+    accessible-role: button;
+    accessible-label: "Hidden and grouped runs: " + app.hidden-tooltip;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 3px;
+        Image {
+            source: Icons.visibility-off;
+            colorize: root.ink;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+        }
+        count := Text {
+            text: app.hidden-count + "";
+            color: root.ink;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Tooltip { TooltipContent { text: app.hidden-tooltip; } }
+}
+
+// The icon bar contains only visible root actions and separators.
 export component ActionBar inherits Rectangle {
-    in property <[ActionButton]> actions;
+    in property <AppRow> app;
     in property <length> size: 32px;
+    in property <length> viewport-height: 450px;
     in property <string> style: "tonal";
     callback triggered(string);
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    height: actions.length == 0 ? 0px : size;
-    property <length> gap: 4px;
-    property <int> slots: max(1, floor((self.width + gap) / (size + gap)));
-    property <int> direct-count: actions.length <= slots ? actions.length : max(0, slots - 1);
+    height: app.actions.length == 0 && !app.visible-folders ? 0px : size;
+    private property <bool> more: app.visible-folders || app.bar-width * 1px > self.width;
+    private property <length> bar-limit: more ? max(0px, self.width - size - 4px) : self.width;
+    private property <length> below: max(0px, viewport-height - self.absolute-position.y - self.height - 4px);
+    private property <length> above: max(0px, self.absolute-position.y - 4px);
+    private property <length> desired-menu-height: min(330px, max(44px, app.tree.length * 36px + (app.visible-entries > 15 ? 50px : 8px)));
+    private property <bool> open-above: below < desired-menu-height && above > below;
+    private property <length> menu-height: min(desired-menu-height, open-above ? above : below);
 
-    for action[index] in actions: SymbolButton {
-        visible: index < root.direct-count;
-        x: index * (root.size + root.gap);
-        icon: action.has-image ? action.image : Icons.action-icon(action.icon-name);
-        colorize-icon: !action.has-image;
-        tooltip: action.name;
-        size: root.size;
-        icon-size: 18px;
-        enabled: action.enabled;
-        style: action.status == "running" ? (action.agent ? "tertiary" : "filled") : root.style;
-        agent: action.agent;
-        status: action.status;
-        busy: action.busy;
-        pulse: action.agent && action.status == "running";
-        clicked => { root.triggered(action.id); }
+    for action in app.actions: Rectangle {
+        x: action.bar-offset * 1px;
+        width: action.kind == "separator" ? 8px : root.size;
+        height: root.size;
+        visible: self.x + self.width <= root.bar-limit;
+        if action.kind == "separator": Rectangle {
+            width: 1px;
+            height: 20px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.outline;
+        }
+        if action.kind != "separator": SymbolButton {
+            icon: action.has-image ? action.image : Icons.action-icon(action.icon-name);
+            colorize-icon: !action.has-image;
+            tooltip: action.name;
+            size: root.size;
+            icon-size: 18px;
+            enabled: action.enabled;
+            style: action.status == "running" ? (action.agent ? "tertiary" : "filled") : root.style;
+            agent: action.agent;
+            status: action.status;
+            busy: action.busy;
+            pulse: action.agent && action.status == "running";
+            clicked => { root.triggered(action.id); }
+        }
     }
-    if root.direct-count < actions.length: SymbolButton {
-        x: root.direct-count * (root.size + root.gap);
+    if root.more: SymbolButton {
+        x: max(0px, root.width - root.size);
         icon: Icons.more-vert;
         tooltip: "More actions";
         size: root.size;
         icon-size: 18px;
         style: root.style;
-        clicked => { overflow-menu.show(); }
+        clicked => {
+            ActionTreeBridge.filter(root.app.id, "");
+            overflow-menu.show();
+        }
     }
     overflow-menu := PopupWindow {
-        x: max(0px, root.direct-count * (root.size + root.gap) - 180px);
-        y: root.height;
-        width: 220px;
-        MenuSurface {
-            dismissed => { overflow-menu.close(); }
-            item-spacing: 0px;
-            for action[index] in root.actions: Rectangle {
-                height: index < root.direct-count ? 0px : index == root.actions.length - 1 ? 48px : 50px;
-                visible: index >= root.direct-count;
-                if index >= root.direct-count: MenuEntry {
-                    first: index == root.direct-count;
-                    last: index == root.actions.length - 1;
-                    text: action.name;
-                    icon: action.has-image ? action.image : Icons.action-icon(action.icon-name);
-                    colorize-icon: !action.has-image;
-                    enabled: action.enabled;
-                    if action.status == "running": StatusBadge {
-                        status: action.status;
-                        busy: action.busy;
-                        agent: action.agent;
-                    }
-                    // Dispatch before closing: closing destroys the popup's parent links.
-                    clicked => { root.triggered(action.id); overflow-menu.close(); }
-                }
+        x: max(-root.absolute-position.x, root.width - self.width);
+        y: root.open-above ? -self.height : root.height;
+        width: 300px;
+        height: root.menu-height;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: Theme.surface-container-low;
+            border-radius: Theme.corner-large;
+            drop-shadow-blur: 8px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: #00000040;
+            if root.app.visible-entries > 15: TextField {
+                x: 4px;
+                y: 4px;
+                width: parent.width - 8px;
+                text <=> tree.search;
+                placeholder-text: "Filter actions";
+                height: 36px;
+                edited(text) => { ActionTreeBridge.filter(root.app.id, text); }
+            }
+            tree := ActionTree {
+                in-out property <string> search;
+                x: 2px;
+                y: root.app.visible-entries > 15 ? 44px : 2px;
+                width: parent.width - 4px;
+                height: max(0px, parent.height - self.y - 2px);
+                rows: root.app.tree;
+                bar-limit: root.bar-limit;
+                searching: search != "";
+                toggled(key) => { ActionTreeBridge.toggle(root.app.id, key); }
+                run(id) => { root.triggered(id); overflow-menu.close(); }
+                dismissed => { overflow-menu.close(); }
             }
         }
     }

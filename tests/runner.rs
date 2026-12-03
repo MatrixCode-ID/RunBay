@@ -1,10 +1,16 @@
 //! Runner integration tests with real PowerShell scripts.
 
+use std::os::windows::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use runbay::data::{AppDef, Retention, RunStatus, Settings, Store, WhenRunning};
+use runbay::data::{
+    ActionDef, ActionKind, AppDef, ChildProcesses, Retention, RunStatus, Settings, Store,
+    WhenRunning,
+};
 use runbay::runner::{Run, RunManager, RunRequest, StartOutcome};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -111,6 +117,119 @@ fn failure_keeps_exit_code() {
     let run = f.finish(&app, "build");
     assert_eq!(run.info().status, RunStatus::Failed);
     assert_eq!(run.info().exit_code, Some(3));
+}
+
+#[test]
+fn child_process_policy_preserves_script_exit_and_active_stop() {
+    let f = Fixture::new();
+    let mut reusable = Command::new("ping.exe")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+        .unwrap();
+    let script = concat!(
+        "$helper = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-Command','Start-Sleep 30' -PassThru -WindowStyle Hidden\n",
+        "Set-Content -Path helper.pid -Value $helper.Id\n",
+        "Write-Output 'script complete'\nexit 7"
+    );
+    let mut app = f.app("Child policies", &[("build", script)]);
+    let pid_path = f.work.join("helper.pid");
+    for policy in [
+        ChildProcesses::Wait,
+        ChildProcesses::Terminate,
+        ChildProcesses::Keep,
+    ] {
+        app.action_mut("build").unwrap().child_processes = policy;
+        f.store().save_app(&app).unwrap();
+        if pid_path.exists() {
+            std::fs::remove_file(&pid_path).unwrap();
+        }
+        let run = f.start(&app, "build");
+        let pid = wait_for_file(&pid_path).trim().parse().unwrap();
+        if policy == ChildProcesses::Wait {
+            assert!(!run.wait(Duration::from_millis(500)));
+            assert!(process_alive(pid));
+            run.stop();
+            assert!(run.wait(Duration::from_secs(8)));
+            assert_eq!(run.info().status, RunStatus::Stopped);
+            assert!(
+                reusable.try_wait().unwrap().is_none(),
+                "Stop must leave an independently launched helper running"
+            );
+        } else {
+            assert!(run.wait(Duration::from_secs(8)));
+            assert_eq!(run.info().exit_code, Some(7));
+            assert_eq!(run.info().status, RunStatus::Failed);
+            assert!(texts(&run).iter().any(|line| line == "script complete"));
+        }
+        if policy == ChildProcesses::Keep {
+            run.stop();
+            let alive = process_alive(pid);
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
+                .output();
+            assert!(alive, "a completed run does not own a retained child");
+        } else {
+            assert!(!process_alive(pid));
+        }
+    }
+    let _ = reusable.kill();
+    let _ = reusable.wait();
+}
+
+#[test]
+fn ui_agent_warning_overrides_reject_and_stops_the_active_runs() {
+    use runbay::data::Source;
+    let f = Fixture::new();
+    let mut app = f.app(
+        "Agent warning",
+        &[("build", "Write-Output build"), ("run", "Start-Sleep 30")],
+    );
+    app.action_mut("build").unwrap().when_running = WhenRunning::Reject;
+    f.store().save_app(&app).unwrap();
+    let mut remote = RunRequest::ui(&app.id, "run");
+    remote.source = Source::Mcp;
+    remote.agent = Some("Test Agent".into());
+    let StartOutcome::Started(active) = f.manager.start(remote).unwrap() else {
+        panic!("agent run should start")
+    };
+    let mut click = RunRequest::ui(&app.id, "build");
+    assert!(matches!(
+        f.manager.start(click.clone()).unwrap(),
+        StartOutcome::NeedsDecision { .. }
+    ));
+    click.override_rule = true;
+    click.decision = Some(WhenRunning::Restart);
+    let StartOutcome::Started(run) = f.manager.start(click).unwrap() else {
+        panic!("GUI answer should override reject")
+    };
+    assert_eq!(active.info().status, RunStatus::Stopped);
+    assert!(run.wait(Duration::from_secs(10)));
+    assert_eq!(run.info().status, RunStatus::Success);
+}
+
+#[test]
+fn persistent_custom_action_uses_steady_status_until_stopped() {
+    let f = Fixture::new();
+    let mut app = f.app("Custom indicators", &[("run", "Start-Sleep 30")]);
+    for persistent in [false, true] {
+        let mut action = ActionDef::new(ActionKind::Custom, &Settings::default());
+        action.persistent = persistent;
+        app.actions.items.push(action);
+        f.store()
+            .write_script(&mut app, "custom", "Start-Sleep 30")
+            .unwrap();
+        f.store().save_app(&app).unwrap();
+        let run = f.start(&app, "custom");
+        assert_eq!(run.info().is_busy(), !persistent);
+        assert_eq!(run.info().status, RunStatus::Running);
+        run.stop();
+        assert!(run.wait(Duration::from_secs(8)));
+        assert_eq!(run.info().status, RunStatus::Stopped);
+        assert!(!run.info().is_busy());
+        app.actions.items.pop();
+    }
 }
 
 #[test]

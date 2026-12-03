@@ -22,6 +22,11 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
         &["get_app", "set_action", "set_action_icon", "delete_action"],
     ),
     (
+        "groups",
+        "Organize actions with set_action and get_app. Folder paths are case-sensitive, start with /, and contain 1–64 characters per segment. Segments cannot start or end with spaces, be . or .., or contain a backslash or control characters. The parent and the sibling index determine the position; an index must be unique among siblings. Rename a folder with path and new_path to move descendants together. Delete a folder with folder_path, or a separator with separator_path and index. Folders and separators cannot run. Hidden actions remain runnable by id. Setting a folder's visibility changes the entire subtree.",
+        &["get_app", "set_action", "delete_action"],
+    ),
+    (
         "running",
         "Use run_action for an existing action. wait defaults to false; true waits up to timeout_seconds (600 by default). Timeout leaves the run active. For whenRunning=ask, supply if_running=restart or parallel when the app is active; reject always refuses. Stop ends the entire process tree. After a GUI restart, retry calls that report RunBay restarted; retry the call.",
         &["run_action", "wait_run", "stop_run"],
@@ -120,8 +125,17 @@ pub(crate) fn get(topic: Option<&str>) -> Result<Value> {
         );
     }
     if let Some((name, guide, tools)) = TOPICS.iter().find(|t| t.0 == topic) {
-        return Ok(json!({"topic":name,"guide":guide,"tools":tools,
-            "examples":tools.iter().map(|n|example(n)).collect::<Vec<_>>() }));
+        let examples = if *name == "groups" {
+            vec![
+                example("get_app"),
+                json!({"name":"set_action","arguments":{"app_id":"my-app","type":"folder","path":"/Checks","index":80}}),
+                json!({"name":"set_action","arguments":{"app_id":"my-app","action_id":"check","name":"Check","path":"/Checks","script":"Write-Output 'Checking'"}}),
+                json!({"name":"set_action","arguments":{"app_id":"my-app","type":"folder","path":"/Checks","new_path":"/Tests"}}),
+            ]
+        } else {
+            tools.iter().map(|n| example(n)).collect()
+        };
+        return Ok(json!({"topic":name,"guide":guide,"tools":tools,"examples":examples}));
     }
     bail!(
         "unknown help topic \"{topic}\"; valid topics: {}; tool names: {}",

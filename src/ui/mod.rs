@@ -71,6 +71,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         log::warn!("cannot refresh MCP discovery cache: {e:#}");
     }
     store.empty_trash();
+    store.repair_tied_app_order();
     let settings = store.load_settings();
     let manager = RunManager::new(store.clone(), settings.output_line_limit);
     manager.startup_cleanup();
@@ -91,6 +92,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     );
     let window = MainWindow::new().context("cannot create the window")?;
     window.set_version(crate::VERSION.into());
+    let expanded_folders = store.load_window_state().expanded_folders;
     let controller = Rc::new(Controller {
         window: window.as_weak(),
         manager: manager.clone(),
@@ -119,6 +121,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         icon_timer: RefCell::new(None),
         state: RefCell::new(State {
             output: Rc::new(VecModel::default()),
+            expanded_folders,
             ..State::default()
         }),
     });
@@ -129,6 +132,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     controller.bind_callbacks(&window);
     controller.bind_editor();
     controller.bind_app_drag();
+    controller.bind_action_trees();
     controller.bind_settings();
     controller.bind_history();
     controller.bind_close();
@@ -188,6 +192,8 @@ fn with_controller(f: impl FnOnce(&Rc<Controller>)) {
 #[derive(Default)]
 struct State {
     apps: Vec<LoadedApp>,
+    expanded_folders: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    action_filters: HashMap<String, String>,
     groups: Groups,
     /// History records per app, newest last (cache).
     history: HashMap<String, Vec<RunRecord>>,
@@ -565,7 +571,7 @@ impl Controller {
         self.refresh_nav();
     }
 
-    fn start(&self, request: RunRequest) {
+    fn start(&self, mut request: RunRequest) {
         match self.manager.start(request.clone()) {
             Ok(StartOutcome::Started(run)) => {
                 self.display(Some(run.id()));
@@ -576,16 +582,22 @@ impl Controller {
                     .first()
                     .map(|r| r.app_name.clone())
                     .unwrap_or_default();
+                let agent_active = active
+                    .iter()
+                    .any(|run| run.source == crate::data::Source::Mcp);
+                request.override_rule = agent_active;
                 self.state.borrow_mut().pending_ask = Some(request);
                 self.show_full_for_dialog();
                 let ui = self.ui();
-                ui.set_ask_text(
+                ui.set_ask_text(if agent_active {
+                    format!("An agent is running a script in {app_name}. Stop all active runs and run this action, or run it in parallel?").into()
+                } else {
                     format!(
                         "{app_name} is still running ({}). Stop it and run, or run in parallel?",
                         names.join(", ")
                     )
-                    .into(),
-                );
+                    .into()
+                });
                 ui.set_ask_visible(true);
             }
             Ok(StartOutcome::Rejected { active }) => {
@@ -950,10 +962,7 @@ impl Controller {
     ) -> AppRow {
         let active = self.manager.active_for_app(&app.id);
         let active_infos: Vec<_> = active.iter().map(Run::info).collect();
-        let button = |action: Option<&crate::data::ActionDef>| -> ActionButton {
-            let Some(action) = action else {
-                return ActionButton::default();
-            };
+        let button = |action: &crate::data::ActionDef| -> ActionButton {
             let running = active_infos.iter().find(|r| r.action_id == action.id);
             let enabled = match action.kind {
                 ActionKind::BuildRun => [ActionKind::Build, ActionKind::Run]
@@ -978,9 +987,60 @@ impl Controller {
                     .iter()
                     .any(|r| r.action_id == action.id && r.is_busy()),
                 agent: running.is_some_and(|r| r.agent.is_some()),
+                bar_offset: 0,
             }
         };
-        let actions: Vec<ActionButton> = app.actions.iter().map(|a| button(Some(a))).collect();
+        let buttons: HashMap<_, _> = app
+            .actions
+            .items
+            .iter()
+            .map(|a| (a.id.as_str(), button(a)))
+            .collect();
+        let state = self.state.borrow();
+        let expanded = state.expanded_folders.get(&app.id);
+        let get_button = |id: &str| buttons.get(id).cloned().unwrap_or_default();
+        let tree = convert::action_tree_rows(&app.actions, expanded, Some(""), get_button);
+        let visible_entries = tree.len() as i32;
+        let visible_folders = tree.iter().any(|row| row.entry_type == "folder");
+        let actions: Vec<_> = tree
+            .iter()
+            .filter(|row| row.top_level && row.entry_type != "folder")
+            .map(|row| row.action.clone())
+            .collect();
+        let bar_width = actions.last().map_or(0, |a| {
+            a.bar_offset + if a.kind == "separator" { 8 } else { 32 }
+        });
+        let tree = match state.action_filters.get(&app.id).filter(|s| !s.is_empty()) {
+            Some(filter) => {
+                convert::action_tree_rows(&app.actions, expanded, Some(filter), get_button)
+            }
+            None => tree,
+        };
+        let mut tree = tree;
+        for row in &mut tree {
+            if row.top_level
+                && row.entry_type == "action"
+                && let Some(action) = actions.iter().find(|action| action.id == row.action.id)
+            {
+                row.action.bar_offset = action.bar_offset;
+            }
+        }
+        tree.retain(|row| row.shown);
+        let hidden: Vec<_> = active_infos
+            .iter()
+            .filter(|info| {
+                app.action(&info.action_id)
+                    .is_some_and(|a| !a.position.visible || a.position.path != "/")
+            })
+            .collect();
+        let hidden_tooltip = hidden
+            .iter()
+            .map(|info| match &info.agent {
+                Some(agent) => format!("{} ({agent})", info.action_name),
+                None => info.action_name.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
 
         // Runs below the app: every active run, then the newest finished ones, up to 3.
         let mut runs: Vec<RunRow> = active_infos
@@ -1079,7 +1139,18 @@ impl Controller {
                 .unwrap_or_default()
                 .into(),
             error: SharedString::new(),
+            warning: app.actions.warnings.join("\n").into(),
             actions: ModelRc::new(VecModel::from(actions)),
+            tree: ModelRc::new(VecModel::from(tree)),
+            bar_width,
+            visible_entries,
+            visible_folders,
+            hidden_count: hidden.len() as i32,
+            hidden_agent: hidden.iter().any(|run| run.agent.is_some()),
+            hidden_tooltip: hidden_tooltip.into(),
+            hidden_run: hidden
+                .last()
+                .map_or_else(SharedString::new, |run| run.run_id.clone().into()),
             runs: ModelRc::new(VecModel::from(runs)),
         }
     }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::{ActionPosition, ActionTree};
 use serde::{Deserialize, Serialize};
 
 /// Which PowerShell runs the scripts of an app.
@@ -45,6 +46,19 @@ pub enum WhenRunning {
     Restart,
     /// Start alongside the active runs.
     Parallel,
+}
+
+/// When a script's remaining child processes stop holding a run open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChildProcesses {
+    /// Wait for all managed processes to exit.
+    #[default]
+    Wait,
+    /// Terminate remaining managed processes after the script exits.
+    Terminate,
+    /// Let remaining managed processes continue after the script exits.
+    Keep,
 }
 
 /// How many finished runs of an action are kept on disk.
@@ -117,6 +131,15 @@ fn is_action_icon_file(action_id: &str, file: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionDef {
+    /// Location and visibility in the app's action tree.
+    #[serde(flatten)]
+    pub position: ActionPosition,
+    /// Completion policy for processes started by the script.
+    #[serde(default)]
+    pub child_processes: ChildProcesses,
+    /// A Custom action's active status uses the same lamp as Run.
+    #[serde(default)]
+    pub persistent: bool,
     /// Stable slug, unique within the app.
     pub id: String,
     /// Display name.
@@ -173,8 +196,8 @@ pub struct AppDef {
     /// Environment variables added to every action.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// At most one build, run, and buildRun action plus custom actions.
-    pub actions: Vec<ActionDef>,
+    /// Actions, folders, and separators.
+    pub actions: ActionTree,
 }
 
 impl ActionDef {
@@ -188,6 +211,9 @@ impl ActionDef {
             ActionKind::Custom => ("custom", "New action"),
         };
         Self {
+            position: ActionPosition::default(),
+            child_processes: ChildProcesses::Wait,
+            persistent: false,
             id: id.into(),
             name: name.into(),
             kind,
@@ -225,27 +251,27 @@ impl AppDef {
             working_directory: String::new(),
             shell: Shell::Auto,
             env: BTreeMap::new(),
-            actions: vec![
+            actions: ActionTree::from_actions(vec![
                 ActionDef::new(ActionKind::Build, settings),
                 ActionDef::new(ActionKind::Run, settings),
                 ActionDef::new(ActionKind::BuildRun, settings),
-            ],
+            ]),
         }
     }
 
     /// Finds an action by id.
     pub fn action(&self, id: &str) -> Option<&ActionDef> {
-        self.actions.iter().find(|a| a.id == id)
+        self.actions.items.iter().find(|a| a.id == id)
     }
 
     /// Finds an action by id, mutably.
     pub fn action_mut(&mut self, id: &str) -> Option<&mut ActionDef> {
-        self.actions.iter_mut().find(|a| a.id == id)
+        self.actions.items.iter_mut().find(|a| a.id == id)
     }
 
     /// Finds the first action of `kind`.
     pub fn action_of(&self, kind: ActionKind) -> Option<&ActionDef> {
-        self.actions.iter().find(|a| a.kind == kind)
+        self.actions.items.iter().find(|a| a.kind == kind)
     }
 
     /// Checks the structural rules of the specification (§4.1): at most one build, run,
@@ -258,13 +284,13 @@ impl AppDef {
             return Err("the app name is empty".into());
         }
         for kind in [ActionKind::Build, ActionKind::Run, ActionKind::BuildRun] {
-            let n = self.actions.iter().filter(|a| a.kind == kind).count();
+            let n = self.actions.items.iter().filter(|a| a.kind == kind).count();
             if n > 1 {
                 return Err(format!("expected at most one {kind:?} action, found {n}"));
             }
         }
         let mut seen = std::collections::HashSet::new();
-        for action in &self.actions {
+        for action in &self.actions.items {
             if let Some(icon) = &action.icon
                 && !ACTION_ICONS.iter().any(|(name, _)| name == icon)
             {
@@ -511,6 +537,8 @@ pub struct WindowRect {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowState {
+    /// Expanded action folder paths, shared by the editor and More.
+    pub expanded_folders: BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Mode shown last.
     pub mode: Mode,
     /// Full mode window.
@@ -545,8 +573,8 @@ mod tests {
         }"#;
         let app: AppDef = serde_json::from_str(json).unwrap();
         app.validate().unwrap();
-        assert_eq!(app.actions[2].when_running, WhenRunning::Restart);
-        assert_eq!(app.actions[1].retention, Retention::Last { count: 5 });
+        assert_eq!(app.actions.items[2].when_running, WhenRunning::Restart);
+        assert_eq!(app.actions.items[1].retention, Retention::Last { count: 5 });
         let back = serde_json::to_value(&app).unwrap();
         assert_eq!(back["actions"][0]["retention"]["mode"], "last");
         assert_eq!(back["actions"][2]["kind"], "buildRun");
@@ -566,29 +594,29 @@ mod tests {
     #[test]
     fn action_icons_preserve_defaults_and_round_trip_choices() {
         let mut app = AppDef::new("a", "A", &Settings::default());
-        assert_eq!(app.actions[0].icon_name(), "build");
-        assert_eq!(app.actions[1].icon_name(), "play_arrow");
-        assert_eq!(app.actions[2].icon_name(), "rocket_launch");
+        assert_eq!(app.actions.items[0].icon_name(), "build");
+        assert_eq!(app.actions.items[1].icon_name(), "play_arrow");
+        assert_eq!(app.actions.items[2].icon_name(), "rocket_launch");
         for (icon, _) in ACTION_ICONS {
-            app.actions[0].icon = Some(icon.to_string());
+            app.actions.items[0].icon = Some(icon.to_string());
             app.validate().unwrap();
             let json = serde_json::to_string(&app).unwrap();
             let restored: AppDef = serde_json::from_str(&json).unwrap();
-            assert_eq!(restored.actions[0].icon_name(), *icon);
-            assert_eq!(restored.actions[1].icon_name(), "play_arrow");
+            assert_eq!(restored.actions.items[0].icon_name(), *icon);
+            assert_eq!(restored.actions.items[1].icon_name(), "play_arrow");
             assert!(restored.icon.is_none());
         }
-        app.actions[0].icon = Some("unknown_symbol".into());
+        app.actions.items[0].icon = Some("unknown_symbol".into());
         assert!(app.validate().is_err());
-        app.actions[0].icon = None;
+        app.actions.items[0].icon = None;
         app.validate().unwrap();
-        assert_eq!(app.actions[0].icon_name(), "build");
+        assert_eq!(app.actions.items[0].icon_name(), "build");
     }
 
     #[test]
     fn action_icon_files_stay_next_to_their_action() {
         let mut app = AppDef::new("a", "A", &Settings::default());
-        app.actions[0].icon_file = Some(action_icon_file("build", "png"));
+        app.actions.items[0].icon_file = Some(action_icon_file("build", "png"));
         app.validate().unwrap();
         let json = serde_json::to_string(&app).unwrap();
         assert!(json.contains("\"iconFile\":\"actions/build.icon.png\""));
@@ -597,7 +625,7 @@ mod tests {
             "../logo.png",
             "actions/build.icon.exe",
         ] {
-            app.actions[0].icon_file = Some(bad.into());
+            app.actions.items[0].icon_file = Some(bad.into());
             assert!(app.validate().is_err(), "{bad}");
         }
         assert_eq!(
@@ -610,26 +638,27 @@ mod tests {
     #[test]
     fn validation_rejects_duplicates() {
         let mut app = AppDef::new("a", "A", &Settings::default());
-        let mut extra = app.actions[0].clone();
+        let mut extra = app.actions.items[0].clone();
         extra.kind = ActionKind::Custom;
-        app.actions.push(extra);
+        app.actions.items.push(extra);
         assert!(app.validate().is_err());
     }
 
     #[test]
     fn standard_actions_are_optional_but_roles_remain_unique() {
         let mut app = AppDef::new("a", "A", &Settings::default());
-        app.actions.retain(|a| a.kind == ActionKind::Build);
+        app.actions.items.retain(|a| a.kind == ActionKind::Build);
         app.validate().unwrap();
         let restored: AppDef = serde_json::from_str(&serde_json::to_string(&app).unwrap()).unwrap();
-        assert_eq!(restored.actions.len(), 1);
-        app.actions.clear();
+        assert_eq!(restored.actions.items.len(), 1);
+        app.actions.items.clear();
         app.validate().unwrap();
         app.actions
+            .items
             .push(ActionDef::new(ActionKind::Run, &Settings::default()));
-        let mut duplicate = app.actions[0].clone();
+        let mut duplicate = app.actions.items[0].clone();
         duplicate.id = "another-run".into();
-        app.actions.push(duplicate);
+        app.actions.items.push(duplicate);
         assert!(app.validate().unwrap_err().contains("at most one"));
     }
 
