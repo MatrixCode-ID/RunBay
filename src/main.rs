@@ -10,7 +10,7 @@ use runbay::ui;
 
 fn main() {
     let mut options = ui::Options {
-        data_dir: Store::configured_root(),
+        data_dir: Store::default_root(),
         autostart: false,
         headless: false,
         custom_data_dir: false,
@@ -61,7 +61,14 @@ fn main() {
         return;
     }
     options.custom_data_dir = custom_data_dir;
-    runbay::logging::init(&options.data_dir);
+    let runtime = if custom_data_dir {
+        Ok(options.data_dir.clone())
+    } else {
+        runbay::data::profiles::Profiles::runtime_root()
+    };
+    if let Ok(runtime) = runtime {
+        runbay::logging::init(&runtime);
+    }
     let headless = options.headless;
     if let Ok(exe) = std::env::current_exe() {
         // Left by an update; the previous process may still be exiting.

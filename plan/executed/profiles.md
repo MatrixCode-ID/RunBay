@@ -1,7 +1,7 @@
 # Add profiles with independent data folders and local registration
 
 - **Date:** 2026-12-04
-- **Status:** Unexecuted; planning is complete. Implementation has not been requested.
+- **Status:** Executed and verified on `work-bench` on 2026-12-04.
 - **Idea and interview:** [Profiles](../../doc/ideas/profiles.md)
 
 ## Outcome
@@ -353,6 +353,25 @@ No test may modify the user's real profile list or delete a real repository.
 - Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
   `cargo test` after implementation. Run `git diff --check` for documentation.
   Record actual results and remaining limitations when executing this plan.
+
+## Execution record
+
+- RunBay's Release Win64 action `20261204-155800-build-a0dd` passed
+  `cargo fmt --check`, Clippy with all targets and warnings denied, and all
+  144 tests. The 11 profile tests used temporary folders and a fake or isolated
+  Registry backend. The 19 MCP tests included all four compatibility guards
+  and validated the complete catalog and profile tools without `initialize`.
+- Offscreen GUI action `20261204-155722-gui-check-2666` passed all eight
+  checks. Renders under `../.artefacts/RunBay/gui/` covered light and dark
+  Full, 360 px Compact, Icon app and context menus, recovery, and removal.
+- Claude Code 2.1.312 connected to an isolated headless instance in smoke run
+  `20261204-122847-claude-mcp-check-ed9f`. Claude Desktop and Codex handshake
+  behavior were exercised by the protocol fixtures. The GUI validation
+  used offscreen windows.
+- The Release Win64 run published the Windows x64 candidate
+  `1.0.0-alpha.11` to the local `dist` directory. Its SHA-256 matched
+  `SHA256SUMS`. Claude Code also connected to the published executable in
+  isolated smoke run `20261204-160728-check-claude-mcp-on-published-runbay-b466`.
 
 ## Scope boundary
 

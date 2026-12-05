@@ -70,6 +70,9 @@ impl Controller {
     }
 
     pub(super) fn toggle_action_folder(&self, app: &str, folder: &str) {
+        let Ok(_gate) = self.profile_data_operation() else {
+            return;
+        };
         let expanded = {
             let mut state = self.state.borrow_mut();
             let expanded = state.expanded_folders.entry(app.into()).or_default();
@@ -78,9 +81,9 @@ impl Controller {
             }
             state.expanded_folders.clone()
         };
-        let mut window_state = self.store.load_window_state();
+        let mut window_state = self.host.profiles.window_state();
         window_state.expanded_folders = expanded;
-        if let Err(error) = self.store.save_window_state(&window_state) {
+        if let Err(error) = self.host.profiles.save_window_state(&window_state) {
             log::warn!("cannot save action folder expansion: {error:#}");
         }
         self.refresh_action_tree(app);
@@ -169,7 +172,7 @@ impl Controller {
 
     pub(super) fn caption_minimize(&self, kind: Kind) {
         let ui = self.ui();
-        let settings = self.settings.read().unwrap();
+        let settings = self.settings().read().unwrap().clone();
         let (window, visible) = match kind {
             Kind::Full => (ui.window(), settings.taskbar_full),
             Kind::Compact => (self.modes.compact.window(), settings.taskbar_compact),
@@ -204,7 +207,7 @@ impl Controller {
             TrayCommand::Mode(mode) => self.switch_mode(mode),
             TrayCommand::AlwaysOnTop => self.toggle_always_on_top(),
             TrayCommand::Autostart => {
-                let mut s = self.settings.read().unwrap().clone();
+                let mut s = self.settings().read().unwrap().clone();
                 s.autostart = !s.autostart;
                 self.apply_settings(s);
             }
@@ -225,7 +228,7 @@ impl Controller {
             &st.agents,
             update.as_deref(),
         );
-        let s = self.settings.read().unwrap();
+        let s = self.settings().read().unwrap().clone();
         let on_top = match st.mode {
             Mode::Full => false,
             Mode::Compact => s.always_on_top_compact,
@@ -236,7 +239,7 @@ impl Controller {
 
     /// Exit through the tray: asks first when actions are running.
     pub(super) fn request_exit(&self) {
-        let active = self.manager.active();
+        let active = self.manager().active();
         if active.is_empty() {
             self.exit_now();
             return;
@@ -279,14 +282,14 @@ impl Controller {
 
     fn exit_now(&self) {
         self.save_window_state();
-        self.manager.stop_all(Duration::from_secs(5));
+        self.manager().stop_all(Duration::from_secs(5));
         *self.tray.borrow_mut() = None;
         let _ = slint::quit_event_loop();
     }
 
     /// Restores the Full window position and size (moved onto a monitor when needed).
     pub(super) fn restore_full_window(&self) {
-        let state = self.store.load_window_state();
+        let state = self.host.profiles.window_state();
         let ui = self.ui();
         if let Some(rect) = state.full {
             let rect = monitors::fit(rect, &monitors::work_areas());
@@ -300,8 +303,11 @@ impl Controller {
 
     /// Writes the position and size of the Full window and the current mode.
     pub(super) fn save_window_state(&self) {
+        let Ok(_gate) = self.profile_operation() else {
+            return;
+        };
         let ui = self.ui();
-        let mut state = self.store.load_window_state();
+        let mut state = self.host.profiles.window_state();
         {
             let current = self.state.borrow();
             state.mode = current.mode;
@@ -323,7 +329,7 @@ impl Controller {
             }
         }
         self.save_mode_windows(&mut state);
-        if let Err(e) = self.store.save_window_state(&state) {
+        if let Err(e) = self.host.profiles.save_window_state(&state) {
             log::warn!("cannot save the window state: {e:#}");
         }
     }
@@ -375,7 +381,11 @@ impl Controller {
 
     /// Writes the bundled third-party notices next to the data and opens them.
     pub(super) fn open_notices(&self) {
-        let path = self.store.meta_dir().join("THIRD-PARTY-NOTICES.md");
+        let path = self
+            .host
+            .profiles
+            .runtime_path()
+            .join("meta/THIRD-PARTY-NOTICES.md");
         let result = std::fs::write(&path, include_str!("../../THIRD-PARTY-NOTICES.md"))
             .map_err(anyhow::Error::from)
             .and_then(|_| platform::open_path(&path));
@@ -460,15 +470,19 @@ impl Controller {
     }
 
     fn persist_group_order(&self, apps: &[crate::data::AppDef]) {
-        let _mutation = self.store.app_mutation();
+        let Ok(_gate) = self.profile_data_operation() else {
+            return;
+        };
+        let store = self.store();
+        let _mutation = store.app_mutation();
         for (index, entry) in apps.iter().enumerate() {
-            let LoadedApp::Ok(mut app) = self.store.load_app(&entry.id) else {
+            let LoadedApp::Ok(mut app) = self.store().load_app(&entry.id) else {
                 continue;
             };
             let order = (index as i32 + 1) * 10;
             if app.order != order {
                 app.order = order;
-                if let Err(error) = self.store.save_app(&app) {
+                if let Err(error) = self.store().save_app(&app) {
                     self.snackbar(format!("{error:#}"));
                     break;
                 }

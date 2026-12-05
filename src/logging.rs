@@ -1,4 +1,4 @@
-//! A small file logger writing to `data/meta/runbay.log` (rotated to `runbay.old.log` at 1 MB).
+//! A small file logger writing to `meta/runbay.log` under the process runtime folder (rotated to `runbay.old.log` at 1 MB).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;

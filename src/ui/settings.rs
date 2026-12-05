@@ -4,13 +4,11 @@ use std::rc::Rc;
 
 use slint::ComponentHandle;
 
+use super::Controller;
 use super::editor::{parse_retention, retention_controls, when_running_index, when_running_of};
-use super::{Controller, convert};
 use crate::SettingsBridge;
-use crate::data::{
-    ConsoleThemePref, DataLocation, IconSize, McpAccess, Settings, Store, ThemePref,
-};
-use crate::platform::{self, autostart};
+use crate::data::{ConsoleThemePref, IconSize, McpAccess, Settings, ThemePref};
+use crate::platform::autostart;
 
 impl Controller {
     fn detect_clients(&self) {
@@ -68,7 +66,7 @@ impl Controller {
     }
     /// Cycles the saved application theme from either window's theme button.
     pub(super) fn cycle_theme(&self) {
-        let mut settings = self.settings.read().unwrap().clone();
+        let mut settings = self.settings().read().unwrap().clone();
         settings.theme = match settings.theme {
             ThemePref::System => ThemePref::Light,
             ThemePref::Light => ThemePref::Dark,
@@ -79,7 +77,7 @@ impl Controller {
 
     /// Applies the console palette to every window without rebuilding output or selection.
     pub(super) fn apply_console_theme(&self) {
-        let mode = match self.settings.read().unwrap().console_theme {
+        let mode = match self.settings().read().unwrap().console_theme {
             ConsoleThemePref::Follow => 0,
             ConsoleThemePref::Light => 1,
             ConsoleThemePref::Dark => 2,
@@ -102,7 +100,7 @@ impl Controller {
     }
 
     pub(super) fn open_settings(&self) {
-        let s = self.settings.read().unwrap().clone();
+        let s = self.settings().read().unwrap().clone();
         let ui = self.ui();
         let g = ui.global::<SettingsBridge>();
         self.apply_console_theme();
@@ -143,56 +141,15 @@ impl Controller {
             McpAccess::AskFirst => 1,
             McpAccess::Unrestricted => 2,
         });
-        self.refresh_data_location();
+        self.refresh_profiles();
         ui.set_page("settings".into());
-    }
-
-    /// Shows the data location setting. An instance started with `--data-dir` cannot change
-    /// it, because the file lives in the default data folder of the real instance.
-    fn refresh_data_location(&self) {
-        let ui = self.ui();
-        let g = ui.global::<SettingsBridge>();
-        let in_use = self.store.root().display().to_string();
-        let locked = !self.restart_args.is_empty();
-        let location = Store::load_location(&Store::default_root());
-        let hint = if locked {
-            format!("Set by --data-dir: {in_use}")
-        } else {
-            let next = location
-                .custom_root()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_else(Store::default_root);
-            if next == self.store.root() {
-                format!("In use: {in_use}")
-            } else {
-                format!(
-                    "In use: {in_use}. Restart RunBay to use {}; existing data is not moved.",
-                    next.display()
-                )
-            }
-        };
-        g.set_data_locked(locked);
-        g.set_data_custom(location.custom);
-        g.set_data_hint(hint.into());
-    }
-
-    /// Saves the data location; it takes effect when RunBay starts again.
-    fn save_data_location(&self, location: &DataLocation) {
-        self.report(Store::save_location(&Store::default_root(), location));
-        self.refresh_data_location();
-    }
-
-    /// Asks for the data folder; `None` when cancelled.
-    fn pick_data_folder(&self) -> Option<std::path::PathBuf> {
-        let owner = convert::hwnd(self.ui().window());
-        platform::dialogs::pick_folder(owner, "Data folder")
     }
 
     /// Reads the page; invalid numbers keep the previous value until they are valid.
     fn settings_from_page(&self) -> Settings {
         let ui = self.ui();
         let g = ui.global::<SettingsBridge>();
-        let mut s = self.settings.read().unwrap().clone();
+        let mut s = self.settings().read().unwrap().clone();
         s.theme = match g.get_theme_index() {
             1 => ThemePref::Light,
             2 => ThemePref::Dark,
@@ -248,19 +205,26 @@ impl Controller {
 
     /// Stores new settings and applies what changed.
     pub(super) fn apply_settings(&self, new: Settings) {
-        let old = self.settings.read().unwrap().clone();
+        let old = self.settings().read().unwrap().clone();
         if new == old {
             return;
         }
-        if let Err(e) = self.store.save_settings(&new) {
+        let result = self.profile_operation().and_then(|_gate| {
+            self.host
+                .profiles
+                .save_settings(&self.runtime.borrow(), &old, &new)
+        });
+        if let Err(e) = result {
             self.snackbar(format!("{e:#}"));
+            if self.ui().get_page() == "settings" {
+                self.open_settings();
+            }
             return;
         }
-        *self.settings.write().unwrap() = new.clone();
         if new.autostart != old.autostart {
             self.sync_autostart();
         }
-        self.manager.set_line_limit(new.output_line_limit);
+        self.manager().set_line_limit(new.output_line_limit);
         if new.theme != old.theme {
             self.apply_theme();
         } else if new.console_theme != old.console_theme {
@@ -272,7 +236,10 @@ impl Controller {
 
     /// Makes the registry match the autostart setting.
     pub(super) fn sync_autostart(&self) {
-        let enabled = self.settings.read().unwrap().autostart;
+        if self.host.profiles.fixed() {
+            return;
+        }
+        let enabled = self.settings().read().unwrap().autostart;
         let result = if enabled {
             autostart::command_line()
                 .and_then(|cmd| autostart::set(autostart::VALUE_NAME, Some(&cmd)))
@@ -292,7 +259,7 @@ impl Controller {
             let weak = Rc::downgrade(self);
             bridge.on_cycle_console_theme(move || {
                 if let Some(c) = weak.upgrade() {
-                    let mut settings = c.settings.read().unwrap().clone();
+                    let mut settings = c.settings().read().unwrap().clone();
                     settings.console_theme = match settings.console_theme {
                         ConsoleThemePref::Follow => ConsoleThemePref::Light,
                         ConsoleThemePref::Light => ConsoleThemePref::Dark,
@@ -320,32 +287,6 @@ impl Controller {
             if let Some(c) = weak.upgrade() {
                 let new = c.settings_from_page();
                 c.apply_settings(new);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        g.on_data_custom_toggled(move || {
-            if let Some(c) = weak.upgrade() {
-                let mut location = Store::load_location(&Store::default_root());
-                location.custom = c.ui().global::<SettingsBridge>().get_data_custom();
-                if location.custom && location.path.is_none() {
-                    match c.pick_data_folder() {
-                        Some(path) => location.path = Some(path),
-                        None => return c.refresh_data_location(),
-                    }
-                }
-                c.save_data_location(&location);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        g.on_choose_data_folder(move || {
-            if let Some(c) = weak.upgrade()
-                && let Some(path) = c.pick_data_folder()
-            {
-                let location = DataLocation {
-                    custom: true,
-                    path: Some(path),
-                };
-                c.save_data_location(&location);
             }
         });
         let weak = Rc::downgrade(self);

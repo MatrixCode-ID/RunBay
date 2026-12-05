@@ -50,7 +50,7 @@ impl Controller {
     fn select_group_to_manage(&self, id: &str) {
         let ui = self.ui();
         let bridge = ui.global::<GroupBridge>();
-        let groups = self.store.load_groups();
+        let groups = self.store().load_groups();
         let tree = groups.preorder();
         let selected = tree.iter().find(|node| node.group.id == id);
         let mut choices = GroupOptions::new("New group");
@@ -128,11 +128,14 @@ impl Controller {
                     .get_parent_ids()
                     .row_data(bridge.get_parent_index() as usize);
                 if let (Some(id), Some(parent)) = (id, parent) {
-                    match c.store.save_group(
-                        (!id.is_empty()).then_some(id.as_str()),
-                        &bridge.get_name(),
-                        &parent,
-                    ) {
+                    let result = c.profile_data_operation().and_then(|_gate| {
+                        c.store().save_group(
+                            (!id.is_empty()).then_some(id.as_str()),
+                            &bridge.get_name(),
+                            &parent,
+                        )
+                    });
+                    match result {
                         Ok(saved) => {
                             c.reload_apps();
                             c.select_group_to_manage(&saved);
@@ -152,7 +155,10 @@ impl Controller {
                     .get_group_ids()
                     .row_data(bridge.get_group_index() as usize);
                 if let Some(id) = id.filter(|id| !id.is_empty()) {
-                    match c.store.remove_group(&id) {
+                    let result = c
+                        .profile_data_operation()
+                        .and_then(|_gate| c.store().remove_group(&id));
+                    match result {
                         Ok(()) => {
                             c.state.borrow_mut().home.forget_group(&id);
                             c.reload_apps();

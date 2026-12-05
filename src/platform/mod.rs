@@ -6,6 +6,7 @@ pub mod chrome;
 pub mod dialogs;
 pub mod monitors;
 mod owner;
+pub mod profile_registry;
 pub mod tray;
 
 use std::path::Path;

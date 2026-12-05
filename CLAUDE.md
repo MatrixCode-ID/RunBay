@@ -254,6 +254,16 @@ below unless the user explicitly decides otherwise:
   to make a refactor pass; fix the code instead. If a change truly requires
   different behavior, ask the user first and update this section, the
   specification, and the tests together.
+- **Validate every MCP change on both lifecycles** (user decision 2026-12-04).
+  This applies to new tools, schema changes, routing, discovery, and cached
+  discovery as well as protocol changes. Run the complete `tests/mcp.rs` suite
+  through RunBay. The no-`initialize` test compares the live catalog with the
+  cache and calls profile discovery tools before and after reconnect. Add a
+  useful inline-metadata regression case for new tool families. Existing
+  argument requirements, session grants, and stream framing stay compatible.
+  When Claude Code is installed, also run the isolated Claude MCP smoke
+  described in the README against the new executable. Report the results for
+  Claude and Codex before calling the MCP change verified.
 - Finish fixes on the shared branch. A fix left only in an agent worktree or
   an unmerged branch is lost to the next agent; tell the user when work is not
   yet on `work-bench`.

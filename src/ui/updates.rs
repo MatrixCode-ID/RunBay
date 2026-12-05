@@ -30,13 +30,13 @@ fn api() -> String {
 impl Controller {
     /// Starts the startup check and the periodic checks (when auto update is on).
     pub(super) fn start_update_checks(self: &Rc<Self>) {
-        if self.settings.read().unwrap().auto_update {
+        if self.settings().read().unwrap().auto_update {
             self.check_updates(false);
         }
         let timer = Rc::new(slint::Timer::default());
         timer.start(slint::TimerMode::Repeated, CHECK_INTERVAL, || {
             with_controller(|c| {
-                if c.settings.read().unwrap().auto_update {
+                if c.settings().read().unwrap().auto_update {
                     c.check_updates(false);
                 }
             });
@@ -63,7 +63,7 @@ impl Controller {
         if manual {
             self.snackbar("Checking for updates…".into());
         }
-        let meta = self.store.meta_dir();
+        let meta = self.host.profiles.runtime_path().join("meta");
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<Option<(Release, PathBuf)>> {
                 let mut state = UpdateState::load(&meta);
@@ -151,7 +151,7 @@ impl Controller {
 
     /// Restarts into the downloaded update; asks first when actions are running.
     pub(super) fn restart_to_update(&self) {
-        let active = self.manager.active();
+        let active = self.manager().active();
         if active.is_empty() {
             self.install_update();
             return;
@@ -180,7 +180,7 @@ impl Controller {
         let result = (|| -> anyhow::Result<()> {
             let current = std::env::current_exe()?;
             self.save_window_state();
-            self.manager.stop_all(Duration::from_secs(10));
+            self.manager().stop_all(Duration::from_secs(10));
             update::swap(&current, &exe)?;
             let mut args = vec!["--updated".to_string()];
             args.extend(self.restart_args.iter().cloned());
@@ -212,7 +212,7 @@ impl Controller {
     pub(super) fn skip_update(&self) {
         let ready = self.update.borrow_mut().ready.take();
         if let Some((release, exe)) = ready {
-            let meta = self.store.meta_dir();
+            let meta = self.host.profiles.runtime_path().join("meta");
             let mut state = UpdateState::load(&meta);
             state.skipped = Some(release.version.clone());
             self.report(state.save(&meta));

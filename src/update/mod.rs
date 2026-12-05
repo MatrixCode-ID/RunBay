@@ -38,7 +38,7 @@ impl Release {
     }
 }
 
-/// `data/meta/update.json`: the last ETag and the releases it described, and the skipped
+/// `meta/update.json` under the process runtime folder: the last ETag and the releases it described, and the skipped
 /// version.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

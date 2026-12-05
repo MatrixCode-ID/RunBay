@@ -81,6 +81,23 @@ when you choose **Restart to update**. Your `data\` folder is never touched.
 The environment of every script includes `RUNBAY_APP_ID`, `RUNBAY_ACTION_ID`,
 `RUNBAY_RUN_ID`, and `RUNBAY_APP_DIR` (the app's data folder).
 
+## Profiles
+
+The first launch with profiles registers your current data folder as **Default**
+without moving it. Add a new or existing folder, or copy selected data from
+another profile, in **Settings > Profiles**. Each folder holds its own apps,
+groups, action defaults, assets, and history. The profile list and global
+preferences are local to your Windows account.
+
+Switch from the Profiles selector in Full, Compact, or the Icon popup. Choose
+**Reload profile** after updating a folder outside RunBay. If actions are
+running, RunBay offers to stop them before continuing. **Startup & data** lets
+you restore the last profile or designate a startup default.
+
+Switch away from a profile before unregistering it. Unregistering preserves
+the folder. Optional whole-folder deletion permanently removes everything
+inside, including Git metadata.
+
 ## Use from coding agents (MCP)
 
 RunBay is an MCP server over stdio. Point your agent at the executable with the
@@ -109,12 +126,13 @@ For example, a Claude Desktop MCP configuration:
 }
 ```
 
-The bridge starts RunBay when it is not running. Agents can list apps, run
-actions (optionally waiting for the result), read output, edit apps and actions,
-and change settings. **Settings → MCP access** decides what they may do: *Off*,
-*Ask first* (the default: every change is confirmed in RunBay), or
-*Unrestricted*. Runs started by agents are marked in the window, and agent
-changes can be undone from the snackbar.
+The bridge starts RunBay when needed. Use `list_profiles` to discover local
+IDs and `help` with `topic: profiles` for profile tools. Apps, actions, runs,
+output, and settings use the active profile by default. Pass `profile_id` to
+read or edit another folder. Activate that profile explicitly before starting
+an action. **Settings > Agents > MCP access** applies globally. App and profile
+removal always require GUI confirmation. Runs started by agents are marked in
+the window, and supported changes offer Undo in the active profile.
 
 ## Development
 
@@ -137,8 +155,14 @@ Use `git push` or `git push private work-bench` for development. Publish only
 - `cargo test` runs unit tests and integration tests with real PowerShell
   scripts, the MCP bridge against a headless instance, and the updater against a
   local HTTP server.
+- For MCP changes, run the complete `tests/mcp.rs` suite through RunBay. It
+  checks both legacy and inline-metadata clients, compares the live and cached
+  catalogs, and exercises calls after a reconnect. With Claude Code installed,
+  run `scripts\mcp-smoke.cmd <path-to-built-RunBay.exe>` through RunBay for a
+  local Claude health check. The smoke check uses a private project, a separate
+  Claude configuration directory, and an explicit `--data-dir` fixture.
 - Development options: `--data-dir <path>` uses another data folder (with its own
-  pipe, so it never talks to your real instance), `--headless` serves the pipe
+  pipe and fixed profile, bypassing the normal Registry configuration), `--headless` serves the pipe
   without a window (tests), and `RUNBAY_UPDATE_API` replaces the GitHub API URL.
 - Releases are published by the workflow in `.github/workflows/release.yml`; see
   [doc/ReleaseNote/README.md](doc/ReleaseNote/README.md).

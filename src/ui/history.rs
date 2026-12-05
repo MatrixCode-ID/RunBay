@@ -56,7 +56,7 @@ impl Controller {
                 _ => None,
             })
             .collect();
-        let mut runs = all_runs(&self.host, None);
+        let mut runs = all_runs(&self.runtime.borrow(), None);
         let mut action_names: Vec<_> = apps
             .iter()
             .flat_map(|(_, _, actions)| actions.iter().map(|(_, name)| (false, name.clone())))
@@ -146,7 +146,7 @@ impl Controller {
                         title: format!("{app_name} · {action_name}").into(),
                         status: r.status.as_str().into(),
                         busy: self
-                            .manager
+                            .manager()
                             .find(&r.run_id)
                             .is_some_and(|run| run.info().is_busy()),
                         agent: r.agent.clone().unwrap_or_default().into(),

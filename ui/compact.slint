@@ -1,5 +1,7 @@
+import { ProfileBridge } from "types.slint";
 // Compact mode (small app list window) and Icon mode (floating round icon with a popup).
 
+import { ProfileSelector } from "components.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { ActionBar, HiddenRunChip, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, OutputView, OutputBridge, ConsoleThemeButton, MenuSurface, MenuEntry, AppName } from "components.slint";
@@ -283,6 +285,8 @@ component McpSetupShortcut inherits Rectangle {
 
 export component CompactWindow inherits Window {
     default-font-family: "Segoe UI";
+    out property <bool> profile-menu-open: compact-profile.expanded;
+    public function show-profile-menu() { compact-profile.show-menu(); }
     public function set-theme(mode: int) {
         Palette.color-scheme = mode == 1 ? ColorScheme.light : mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }
@@ -394,6 +398,13 @@ export component CompactWindow inherits Window {
                 clicked => { root.caption-close(); }
             }
             }
+        }
+        HorizontalLayout {
+            visible: ProfileBridge.menu-labels.length > 0;
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-bottom: self.visible ? 4px : 0px;
+            compact-profile := ProfileSelector { }
         }
         AppList {
             viewport-height: root.height;
@@ -518,12 +529,14 @@ export component IconPopup inherits Window {
     background: transparent;
     always-on-top: true;
     in property <string> view: "apps";
+    public function show-profile-menu() { icon-profile.show-menu(); }
+    out property <bool> profile-menu-open: icon-profile.expanded;
     in property <bool> pinned;
     callback menu-action(string);
     callback dismissed();
     out property <length> popup-width: view == "apps" ? 320px : view == "menu" ? 250px : 300px;
     out property <length> popup-height: view == "apps" ? 420px
-        : view == "menu" ? 8 * (Theme.menu-row-height + 2px) + 10px : 60px;
+        : view == "menu" ? 9 * (Theme.menu-row-height + 2px) + 10px : 60px;
     width: popup-width;
     height: popup-height;
 
@@ -545,8 +558,10 @@ export component IconPopup inherits Window {
             border-width: 1px;
             border-color: Theme.outline-variant;
             clip: true;
-            if view == "apps": VerticalLayout {
+            VerticalLayout {
+                visible: view == "apps";
                 padding: 6px;
+                icon-profile := ProfileSelector { }
                 AppList {
                     viewport-height: root.height;
                     vertical-stretch: 1;
@@ -563,6 +578,7 @@ export component IconPopup inherits Window {
                 for item[index] in [
                     { id: "full", text: "Full mode" },
                     { id: "compact", text: "Compact mode" },
+                    { id: "profiles", text: "Profiles" },
                     { id: "pin", text: "Always on top" },
                     { id: "small", text: "Icon size: small" },
                     { id: "medium", text: "Icon size: medium" },
@@ -573,7 +589,7 @@ export component IconPopup inherits Window {
                     text: item.text;
                     has-icon: false;
                     first: index == 0;
-                    last: index == 7;
+                    last: index == 8;
                     selected: item.id == "pin" && root.pinned;
                     checkable: item.id == "pin";
                     danger: item.id == "exit";

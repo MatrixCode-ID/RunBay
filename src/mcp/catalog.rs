@@ -15,7 +15,12 @@ pub struct ToolDef {
     pub schema: fn() -> Value,
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
+fn object(mut properties: Value, required: &[&str]) -> Value {
+    properties["profile_id"] = json!({"type":"string", "description":"Local profile ID. Omit to use the active profile at request time."});
+    raw_object(properties, required)
+}
+
+fn raw_object(properties: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": properties, "required": required })
 }
 
@@ -39,6 +44,30 @@ fn env_schema() -> Value {
     })
 }
 
+fn profile_form(copy: bool) -> Value {
+    let mut properties = json!({"name":{"type":"string"}, "description":{"type":["string","null"]}, "folder":{"type":"string","description":"Absolute data folder."}});
+    if copy {
+        properties["source_profile_id"] = json!({"type":"string"});
+        let categories: serde_json::Map<String, Value> = [
+            "settings", "apps", "actions", "scripts", "groups", "icons", "history",
+        ]
+        .into_iter()
+        .map(|name| {
+            (
+                name.into(),
+                json!({"type":"boolean","default":name != "history"}),
+            )
+        })
+        .collect();
+        properties["categories"] =
+            json!({"type":"object","properties":categories,"additionalProperties":false});
+        raw_object(properties, &["name", "folder", "source_profile_id"])
+    } else {
+        properties["mode"] = json!({"type":"string","enum":["new","existing"]});
+        raw_object(properties, &["name", "folder", "mode"])
+    }
+}
+
 /// All tools, in the order they are listed to agents.
 pub const TOOLS: &[ToolDef] = &[
     ToolDef {
@@ -46,9 +75,88 @@ pub const TOOLS: &[ToolDef] = &[
         description: "Learn RunBay features and tool workflows before using unfamiliar tools. Omit topic for an overview; give a feature topic or exact tool name for arguments, defaults, constraints, results, and JSON examples. Read-only.",
         read_only: true,
         schema: || {
-            object(
+            raw_object(
                 json!({"topic": {"type": "string", "description": "Feature topic or exact tool name; omit for the overview."}}),
                 &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "list_profiles",
+        description: "List local profile IDs, availability, and startup roles.",
+        read_only: true,
+        schema: || raw_object(json!({}), &[]),
+    },
+    ToolDef {
+        name: "get_profile",
+        description: "Read a local profile registration and its status.",
+        read_only: true,
+        schema: || object(json!({}), &["profile_id"]),
+    },
+    ToolDef {
+        name: "add_profile",
+        description: "Register a new or existing data folder without activating it.",
+        read_only: false,
+        schema: || profile_form(false),
+    },
+    ToolDef {
+        name: "copy_profile",
+        description: "Copy selected data from a local profile into a new destination without activating it.",
+        read_only: false,
+        schema: || profile_form(true),
+    },
+    ToolDef {
+        name: "update_profile",
+        description: "Edit a profile name, description, or folder association. Active folder changes use the switch flow.",
+        read_only: false,
+        schema: || {
+            object(
+                json!({"name":{"type":"string"},"description":{"type":["string","null"]},"folder":{"type":"string"},"stop_running":{"type":"boolean","default":false}}),
+                &["profile_id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "activate_profile",
+        description: "Open a registered profile. Use stop_running to request stopping the current profile's runs.",
+        read_only: false,
+        schema: || {
+            object(
+                json!({"stop_running":{"type":"boolean","default":false}}),
+                &["profile_id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "reload_profile",
+        description: "Reread profile data after external changes. Reloading an inactive profile leaves it inactive.",
+        read_only: false,
+        schema: || {
+            object(
+                json!({"stop_running":{"type":"boolean","default":false}}),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "delete_profile",
+        description: "Unregister an inactive profile. Optionally delete the whole folder, including Git metadata. Always requires GUI confirmation.",
+        read_only: false,
+        schema: || {
+            object(
+                json!({"delete_folder":{"type":"boolean","default":false}}),
+                &["profile_id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "set_profile_startup",
+        description: "Choose last-used startup or designate a default by profile_id.",
+        read_only: false,
+        schema: || {
+            object(
+                json!({"mode":{"type":"string","enum":["last","default"]}}),
+                &["mode"],
             )
         },
     },
@@ -298,6 +406,10 @@ pub const TOOLS: &[ToolDef] = &[
                     "output_line_limit": { "type": "integer", "minimum": 100 },
                     "single_use_history": { "type": "integer", "minimum": 1, "maximum": 1000 },
                     "default_when_running": { "type": "string", "enum": ["ask", "reject", "restart", "parallel"] },
+                    "default_retention": { "type": "object", "properties": {
+                        "build": retention_schema(), "run": retention_schema(),
+                        "build_run": retention_schema(), "custom": retention_schema()
+                    } },
                     "auto_update": { "type": "boolean" }
                 }),
                 &[],

@@ -62,6 +62,62 @@ impl AgentUi for UiAgent {
         });
     }
 
+    fn transition(
+        &self,
+        _service: std::sync::Arc<crate::data::profiles::Profiles>,
+        target: crate::data::profiles::Target,
+        edit: Option<crate::data::profiles::ProfileEdit>,
+        reload: bool,
+        stop: bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        let (tx, rx) = mpsc::channel();
+        slint::invoke_from_event_loop(move || {
+            with_controller(|c| c.request_profile(target, edit, reload, Some(stop), Some(tx)));
+        })?;
+        rx.recv()
+            .map_err(|_| anyhow::anyhow!("The GUI closed the profile request."))?
+    }
+
+    fn profile_changed(
+        &self,
+        target: &crate::data::profiles::Target,
+        _agent: &str,
+        description: String,
+        undo: Option<Undo>,
+    ) {
+        let target = target.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            with_controller(|c| {
+                if c.profile_ui.borrow().is_busy() {
+                    return;
+                }
+                c.refresh_profiles();
+                let before = match &undo {
+                    Some(Undo::Scoped { change, .. }) => match &**change {
+                        Undo::Settings(before) => Some(before),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if before.is_some_and(|before| {
+                    before.autostart != c.settings().read().unwrap().autostart
+                }) {
+                    c.sync_autostart();
+                }
+                if c.host.profiles.is_current(&target) && c.runtime.borrow().target == target {
+                    c.agent_changed(description, undo);
+                } else if c.host.profiles.validate_target(&target).is_ok()
+                    && let Ok(status) = c.host.profiles.get(&target.id)
+                {
+                    c.apply_theme();
+                    c.apply_mode_settings();
+                    c.refresh_tray();
+                    c.snackbar(format!("{}: {description}", status.profile.name));
+                }
+            })
+        });
+    }
+
     fn changed(&self, _agent: &str, description: String, undo: Option<Undo>) {
         let _ = slint::invoke_from_event_loop(move || {
             with_controller(|c| c.agent_changed(description, undo))
@@ -94,6 +150,15 @@ impl AgentUi for HeadlessAgent {
 
 impl Controller {
     pub(super) fn enqueue_confirmation(&self, pending: PendingConfirmation) {
+        if pending
+            .request
+            .target
+            .as_ref()
+            .is_some_and(|target| self.host.profiles.validate_target(target).is_err())
+        {
+            let _ = pending.answer.send(Decision::Deny);
+            return;
+        }
         let first = {
             let mut st = self.state.borrow_mut();
             st.confirmations.push_back(pending);
@@ -157,8 +222,8 @@ impl Controller {
 
     /// Reloads what an agent may have changed: apps, settings, and the theme.
     fn after_agent_change(&self) {
-        let settings = self.settings.read().unwrap().clone();
-        self.manager.set_line_limit(settings.output_line_limit);
+        let settings = self.settings().read().unwrap().clone();
+        self.manager().set_line_limit(settings.output_line_limit);
         self.apply_theme();
         self.reload_apps();
     }
@@ -169,7 +234,11 @@ impl Controller {
         ui.set_snackbar_undo(false);
         ui.set_snackbar(SharedString::new());
         if let Some(undo) = undo {
+            let autostart = self.settings().read().unwrap().autostart;
             let result = self.host.undo(undo);
+            if self.settings().read().unwrap().autostart != autostart {
+                self.sync_autostart();
+            }
             self.after_agent_change();
             match result {
                 Ok(()) => self.snackbar("Change undone.".into()),

@@ -6,6 +6,7 @@ mod group_tree;
 pub mod history;
 pub mod ids;
 pub mod model;
+pub mod profiles;
 pub mod store;
 
 pub use action_tree::{ActionPosition, ActionTree, EntryKey, Visibility};

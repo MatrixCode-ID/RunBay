@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::PROTOCOL_VERSION;
 use super::protocol::{Hello, Reply, mismatch_error};
 use super::tools;
+use crate::data::profiles::{ProfileEdit, Profiles, Runtime, Target};
 use crate::data::{McpAccess, Settings, Store};
 use crate::mcp::catalog;
 use crate::runner::RunManager;
@@ -36,6 +37,8 @@ pub struct ConfirmRequest {
     pub agent: String,
     /// The operation, e.g. `Run "Build" of My App`.
     pub operation: String,
+    /// Profile whose identity was captured before the request.
+    pub target: Option<Target>,
     /// `Allow all` is not offered (used for `delete_app`).
     pub single_only: bool,
 }
@@ -49,6 +52,13 @@ pub struct AppSnapshot {
 /// How to reverse one agent change.
 #[derive(Debug, Clone)]
 pub enum Undo {
+    /// Retains ownership across asynchronous delivery and activation.
+    Scoped {
+        /// Context that produced the change.
+        target: Target,
+        /// Inverse operation.
+        change: Box<Undo>,
+    },
     /// Restore an app's files; `None` removes an app the agent created.
     App {
         /// App id.
@@ -75,6 +85,30 @@ pub trait AgentUi: Send + Sync {
     fn agents_changed(&self, agents: Vec<String>);
     /// An agent changed an app, action, script, or setting.
     fn changed(&self, agent: &str, description: String, undo: Option<Undo>);
+    /// Reports the owning context to the GUI without changing older adapters.
+    fn profile_changed(
+        &self,
+        _target: &Target,
+        agent: &str,
+        description: String,
+        undo: Option<Undo>,
+    ) {
+        self.changed(agent, description, undo);
+    }
+    /// Coordinates transitions with GUI drafts, or executes directly in headless mode.
+    fn transition(
+        &self,
+        service: Arc<Profiles>,
+        target: Target,
+        edit: Option<ProfileEdit>,
+        reload: bool,
+        stop: bool,
+    ) -> Result<Value> {
+        let _operation = service.operation()?;
+        Ok(serde_json::to_value(
+            service.transition(&target, edit, reload, stop)?,
+        )?)
+    }
 }
 
 struct Session {
@@ -84,13 +118,9 @@ struct Session {
 
 /// Executes agent requests against the data and the runner.
 pub struct Host {
-    /// The data folder.
-    pub store: Store,
-    /// The run manager.
-    pub manager: RunManager,
-    /// Settings shared with the window.
-    pub settings: Arc<RwLock<Settings>>,
-    ui: Arc<dyn AgentUi>,
+    /// Shared profile service.
+    pub profiles: Arc<Profiles>,
+    pub(super) ui: Arc<dyn AgentUi>,
     sessions: Mutex<HashMap<String, Session>>,
     runtime: OnceLock<tokio::runtime::Runtime>,
 }
@@ -103,10 +133,13 @@ impl Host {
         settings: Arc<RwLock<Settings>>,
         ui: Arc<dyn AgentUi>,
     ) -> Arc<Self> {
+        Self::with_profiles(Profiles::isolated(store, manager, settings), ui)
+    }
+
+    /// Starts the stable agent host for a replaceable profile context.
+    pub fn with_profiles(profiles: Arc<Profiles>, ui: Arc<dyn AgentUi>) -> Arc<Self> {
         Arc::new(Self {
-            store,
-            manager,
-            settings,
+            profiles,
             ui,
             sessions: Mutex::new(HashMap::new()),
             runtime: OnceLock::new(),
@@ -298,7 +331,7 @@ impl Host {
         args: Value,
         emit: &mut dyn FnMut(u64, Vec<String>),
     ) -> Result<Value> {
-        let access = self.settings.read().unwrap().mcp_access;
+        let access = self.profiles.current().settings.read().unwrap().mcp_access;
         if access == McpAccess::Off {
             bail!("MCP access is turned off in RunBay");
         }
@@ -310,20 +343,76 @@ impl Host {
                 .context("unknown session; reconnect the MCP server")?;
             (s.agent.clone(), s.allow_all)
         };
-        let always = tool == "delete_app";
+        if tool == "help" {
+            return crate::mcp::help::get(args.get("topic").and_then(Value::as_str));
+        }
+        let management = tools::is_profile_tool(tool);
+        let id = args
+            .get("profile_id")
+            .map(|id| id.as_str().context("profile_id must be a string"))
+            .transpose()?;
+        let target = if tool == "reload_profile" {
+            Some(self.profiles.capture(id)?)
+        } else if management {
+            tools::management_target(tool, &args)?
+                .map(|id| self.profiles.capture(Some(id)))
+                .transpose()?
+        } else {
+            Some(self.profiles.capture(id)?)
+        };
+        let removal = if tool == "delete_profile" {
+            let _operation = self.profiles.operation()?;
+            Some(self.profiles.removal(
+                target.as_ref().unwrap(),
+                args["delete_folder"].as_bool().unwrap_or(false),
+            )?)
+        } else {
+            None
+        };
+        let always = matches!(tool, "delete_app" | "delete_profile");
         let needs_confirmation =
             always || (!def.read_only && access == McpAccess::AskFirst && !allow_all);
         if needs_confirmation {
-            let operation = tools::describe(self, tool, &args);
+            let operation = if let Some((profile, deletion)) = &removal {
+                if deletion.is_some() {
+                    format!(
+                        "Remove profile \"{}\" ({}) and permanently delete {} and every file inside it, including .git. This cannot be undone.",
+                        profile.name,
+                        profile.id,
+                        profile.folder.display()
+                    )
+                } else {
+                    format!(
+                        "Unregister profile \"{}\" ({}) at {}",
+                        profile.name,
+                        profile.id,
+                        profile.folder.display()
+                    )
+                }
+            } else if management {
+                tools::describe_profile(tool, &args, &self.profiles, target.as_ref())?
+            } else {
+                let _operation = self.profiles.operation()?;
+                let target = target.as_ref().unwrap();
+                let runtime = self.profiles.resolve(target)?;
+                let tool_host = ToolHost {
+                    host: self,
+                    runtime,
+                };
+                let details = tools::describe(&tool_host, tool, &args);
+                let profile = self.profiles.get(&target.id)?.profile;
+                format!("{details} · Profile \"{}\" ({})", profile.name, profile.id)
+            };
             let decision = self.ui.confirm(ConfirmRequest {
                 agent: agent.clone(),
                 operation: operation.clone(),
                 single_only: always,
+                target: target.clone(),
             });
             match decision {
                 Decision::Allow => {}
                 Decision::AllowAll => {
-                    if let Some(s) = self.sessions.lock().unwrap().get_mut(session) {
+                    if !always && let Some(s) = self.sessions.lock().unwrap().get_mut(session) {
                         s.allow_all = true;
                     }
                 }
@@ -332,21 +421,98 @@ impl Host {
                 }
             }
         }
-        tools::execute(self, &agent, tool, &args, emit)
+        if self.profiles.current().settings.read().unwrap().mcp_access == McpAccess::Off {
+            bail!("MCP access is turned off in RunBay");
+        }
+        if management {
+            return tools::execute_profile(
+                self,
+                &agent,
+                tool,
+                &args,
+                target,
+                removal.and_then(|(_, identity)| identity),
+            );
+        }
+        let gate = self.profiles.operation()?;
+        let target = target.unwrap();
+        if matches!(tool, "run_action" | "run_once") && !self.profiles.get(&target.id)?.active {
+            bail!(
+                "Profile \"{}\" is inactive. Activate it explicitly with activate_profile before running actions.",
+                target.id
+            );
+        }
+        let runtime = self.profiles.resolve(&target)?;
+        let tool_host = ToolHost {
+            host: self,
+            runtime,
+        };
+        let mut value = tools::execute(&tool_host, &agent, tool, &args, emit, gate)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("profile_id".into(), Value::String(target.id));
+        }
+        Ok(value)
     }
 
+    /// Reverses an agent change in the current context.
+    pub fn undo(&self, undo: Undo) -> Result<()> {
+        let _operation = self.profiles.operation()?;
+        let runtime = self.profiles.current();
+        let undo = match undo {
+            Undo::Scoped { target, change } => {
+                anyhow::ensure!(
+                    runtime.target == target && self.profiles.is_current(&target),
+                    "The change belongs to a previous profile context."
+                );
+                *change
+            }
+            _ => undo,
+        };
+        ToolHost {
+            host: self,
+            runtime,
+        }
+        .undo(undo)
+    }
+}
+
+/// Context-pinned view of the host for the existing app and run tools.
+pub(super) struct ToolHost<'a> {
+    host: &'a Host,
+    runtime: Runtime,
+}
+
+impl std::ops::Deref for ToolHost<'_> {
+    type Target = Runtime;
+
+    fn deref(&self) -> &Runtime {
+        &self.runtime
+    }
+}
+
+impl ToolHost<'_> {
     /// Reports an agent change to the GUI.
     pub(super) fn changed(&self, agent: &str, description: String, undo: Undo) {
-        self.ui.changed(agent, description, Some(undo));
+        self.host.ui.profile_changed(
+            &self.target,
+            agent,
+            description,
+            Some(Undo::Scoped {
+                target: self.target.clone(),
+                change: Box::new(undo),
+            }),
+        );
     }
 
     /// Reports an agent operation without offering Undo.
     pub(super) fn announce(&self, agent: &str, description: String) {
-        self.ui.changed(agent, description, None);
+        self.host
+            .ui
+            .profile_changed(&self.target, agent, description, None);
     }
 
     /// Captures the files of an app (without history).
-    pub fn snapshot(&self, app_id: &str) -> Result<AppSnapshot> {
+    pub(super) fn snapshot(&self, app_id: &str) -> Result<AppSnapshot> {
         let dir = self.store.app_dir(app_id);
         let mut files = Vec::new();
         for entry in fs::read_dir(&dir)?.flatten() {
@@ -369,9 +535,10 @@ impl Host {
     }
 
     /// Reverses an agent change.
-    pub fn undo(&self, undo: Undo) -> Result<()> {
+    fn undo(&self, undo: Undo) -> Result<()> {
         let _mutation = self.store.app_mutation();
         match undo {
+            Undo::Scoped { .. } => bail!("Invalid nested Undo."),
             Undo::App {
                 app_id,
                 before: None,
@@ -408,11 +575,16 @@ impl Host {
                 fs::rename(&trash, &dir).context("cannot restore the app from the trash")
             }
             Undo::Settings(settings) => {
-                self.store.save_settings(&settings)?;
-                *self.settings.write().unwrap() = *settings;
-                Ok(())
+                let before = self.settings.read().unwrap().clone();
+                self.save_settings(&before, &settings)
             }
         }
+    }
+
+    pub(super) fn save_settings(&self, before: &Settings, settings: &Settings) -> Result<()> {
+        self.host
+            .profiles
+            .save_settings(&self.runtime, before, settings)
     }
 
     fn preserve_single_use_actions(&self, app_id: &str, snapshot: &mut AppSnapshot) -> Result<()> {

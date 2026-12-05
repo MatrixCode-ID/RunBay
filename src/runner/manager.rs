@@ -105,6 +105,7 @@ impl RunInfo {
 
     fn record(&self, history: &History) -> RunRecord {
         RunRecord {
+            archived: false,
             run_id: self.run_id.clone(),
             action_id: self.action_id.clone(),
             single_use: self.single_use,

@@ -7,7 +7,7 @@ use std::path::Path;
 use super::catalog;
 
 /// Instructions shared by live initialization and cached discovery.
-pub const INSTRUCTIONS: &str = "RunBay builds and runs apps through PowerShell actions. Call help to learn features, tool arguments, and workflows before using unfamiliar tools. Start with list_apps, run_action (wait=true to wait), and read_output. Every change is shown in RunBay. After a restart, retry calls that report 'RunBay restarted; retry the call'.";
+pub const INSTRUCTIONS: &str = "RunBay builds and runs apps through PowerShell actions. Call help to learn features, tool arguments, and workflows before using unfamiliar tools. Use list_profiles to discover local profiles. Omit profile_id to use the active profile. Start with list_apps, run_action (wait=true to wait), and read_output. Every change is shown in RunBay. After a restart, retry calls that report 'RunBay restarted; retry the call'.";
 
 /// Current discovery payload, generated only by the GUI.
 pub fn build() -> Value {

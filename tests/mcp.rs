@@ -601,10 +601,36 @@ fn client_without_initialize_can_call_tools() {
     let meta = modern_meta("Modern Agent");
     let discover = client.request("server/discover", json!({ "_meta": meta }));
     assert!(discover["result"].is_object(), "{discover}");
+    let listed = client.request("tools/list", json!({ "_meta": meta }));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let cache = runbay::mcp::cache::build();
+    for expected in cache["tools"].as_array().unwrap() {
+        let actual = tools
+            .iter()
+            .find(|tool| tool["name"] == expected["name"])
+            .unwrap_or_else(|| panic!("inline discovery omitted {}", expected["name"]));
+        assert_eq!(
+            actual["inputSchema"], expected["inputSchema"],
+            "schema for {}",
+            expected["name"]
+        );
+    }
+    assert_eq!(tools.len(), cache["tools"].as_array().unwrap().len());
     let (error, apps) = client.call_with_meta("list_apps", json!({}), Some(meta.clone()));
     assert!(!error, "{apps}");
+    let (error, profiles) = client.call_with_meta("list_profiles", json!({}), Some(meta.clone()));
+    assert!(!error, "{profiles}");
+    assert_eq!(profiles["profiles"][0]["id"], "default");
     drop(instance);
     let _replacement = Instance::start(&data, "unrestricted");
+    let (error, profile) = client.call_with_meta(
+        "get_profile",
+        json!({"profile_id":"default"}),
+        Some(meta.clone()),
+    );
+    assert!(!error, "{profile}");
+    assert_eq!(profile["id"], "default");
+    assert_eq!(profile["active"], true);
     let (error, help) = client.call_with_meta("help", json!({}), Some(meta));
     assert!(!error, "{help}");
 }

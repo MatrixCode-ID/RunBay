@@ -20,7 +20,7 @@ impl Controller {
                 state.selection.next()
             }
         };
-        let Some(run) = self.manager.find(run_id) else {
+        let Some(run) = self.manager().find(run_id) else {
             return;
         };
         let (first, lines) = run.lines_from(next);

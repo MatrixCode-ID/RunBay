@@ -74,6 +74,9 @@ pub struct RunRecord {
     /// Records the action's temporary status even after its definition is removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_use: bool,
+    /// Copied history for an action absent from the destination.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     /// Name saved at launch for runs whose action may no longer exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_name: Option<String>,
@@ -220,7 +223,7 @@ impl History {
     }
 
     /// Returns the records to keep and deletes the logs of the others. Running records are
-    /// always kept; records of actions that no longer exist are dropped.
+    /// always kept. Archived records from a profile copy keep their snapshots.
     fn retain(
         &self,
         records: Vec<RunRecord>,
@@ -229,7 +232,10 @@ impl History {
     ) -> (Vec<RunRecord>, Vec<RunRecord>) {
         let mut keep = vec![true; records.len()];
         for (i, r) in records.iter().enumerate() {
-            if !r.single_use && app.action(&r.action_id).is_none() && r.status != RunStatus::Running
+            if !r.single_use
+                && !r.archived
+                && app.action(&r.action_id).is_none()
+                && r.status != RunStatus::Running
             {
                 keep[i] = false;
             }
@@ -239,7 +245,10 @@ impl History {
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| {
-                    !r.single_use && r.action_id == action.id && r.status != RunStatus::Running
+                    !r.single_use
+                        && !r.archived
+                        && r.action_id == action.id
+                        && r.status != RunStatus::Running
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -320,6 +329,7 @@ mod tests {
             .unwrap();
         let run_id = format!("20261024-10{minute:02}00-{action}-0000");
         RunRecord {
+            archived: false,
             log: History::relative_log(&run_id, &start),
             run_id,
             action_id: action.into(),

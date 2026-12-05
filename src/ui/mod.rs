@@ -12,6 +12,7 @@ mod mcp_setup;
 mod modes;
 mod native;
 mod output_selection;
+mod profiles;
 mod selection;
 mod settings;
 mod updates;
@@ -28,6 +29,7 @@ use anyhow::{Context, Result};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::ansi::AnsiParser;
+use crate::data::profiles::{Profiles, Runtime};
 use crate::data::{ActionKind, AppDef, Groups, LoadedApp, RunRecord, Settings, Store, ThemePref};
 use crate::ipc::host::Host;
 use crate::ipc::{self, Hello, pipe::PipeListener};
@@ -68,38 +70,39 @@ fn select_backend() {
 
 /// Runs the GUI until the window closes. `listener` is the bound single instance pipe.
 pub fn run(options: Options, listener: PipeListener) -> Result<()> {
-    let store = Store::open(&options.data_dir)?;
-    if let Err(e) = crate::mcp::cache::refresh(store.root()) {
+    let profiles = if options.custom_data_dir {
+        let store = Store::open(&options.data_dir)?;
+        store.empty_trash();
+        store.repair_tied_app_order();
+        let settings = store.load_settings();
+        let manager = RunManager::new(store.clone(), settings.output_line_limit);
+        manager.startup_cleanup();
+        Profiles::isolated(store, manager, Arc::new(RwLock::new(settings)))
+    } else {
+        Profiles::open(
+            Box::new(platform::profile_registry::Registry::production()),
+            &Store::default_root(),
+            Profiles::runtime_root()?,
+            std::env::current_exe()?,
+        )
+    };
+    if let Err(e) = crate::mcp::cache::refresh(profiles.runtime_path()) {
         log::warn!("cannot refresh MCP discovery cache: {e:#}");
     }
-    store.empty_trash();
-    store.repair_tied_app_order();
-    let settings = store.load_settings();
-    let manager = RunManager::new(store.clone(), settings.output_line_limit);
-    manager.startup_cleanup();
-    let settings = Arc::new(RwLock::new(settings));
-
     if options.headless {
-        let host = Host::new(store, manager, settings, Arc::new(agent::HeadlessAgent));
+        let host = Host::with_profiles(profiles, Arc::new(agent::HeadlessAgent));
         listener.serve(move |pipe| handle_connection(&host, pipe));
         return Ok(());
     }
-
     select_backend();
-    let host = Host::new(
-        store.clone(),
-        manager.clone(),
-        settings.clone(),
-        Arc::new(agent::UiAgent),
-    );
+    let host = Host::with_profiles(profiles.clone(), Arc::new(agent::UiAgent));
     let window = MainWindow::new().context("cannot create the window")?;
     window.set_version(crate::VERSION.into());
-    let window_state = store.load_window_state();
+    let window_state = profiles.window_state();
     let controller = Rc::new(Controller {
         window: window.as_weak(),
-        manager: manager.clone(),
-        store,
-        settings,
+        runtime: RefCell::new(profiles.current()),
+        profile_ui: RefCell::new(profiles::ProfileUi::default()),
         host: host.clone(),
         editor: RefCell::new(None),
         tray: RefCell::new(None),
@@ -123,6 +126,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         icon_timer: RefCell::new(None),
         state: RefCell::new(State {
             output: Rc::new(VecModel::default()),
+            recovering: profiles.error().is_some(),
             expanded_folders: window_state.expanded_folders,
             home: home::HomeView::new(window_state.home_group, window_state.collapsed_groups),
             ..State::default()
@@ -139,6 +143,8 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     controller.bind_groups();
     controller.bind_action_trees();
     controller.bind_settings();
+    controller.bind_profiles();
+    controller.refresh_profiles();
     controller.bind_history();
     controller.bind_close();
     controller.bind_native_windows();
@@ -146,27 +152,29 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     controller.bind_selection();
     controller.bind_updates();
     controller.restore_full_window();
-    controller.state.borrow_mut().mode = controller.store.load_window_state().mode;
+    controller.state.borrow_mut().mode = profiles.window_state().mode;
     controller.create_tray();
-    if controller.settings.read().unwrap().autostart {
+    if !options.custom_data_dir && controller.settings().read().unwrap().autostart {
         // Keeps the registry path right when the executable moved.
         controller.sync_autostart();
     }
 
-    manager.subscribe(|event| {
-        let event = event.clone();
-        let _ = slint::invoke_from_event_loop(move || with_controller(|c| c.on_event(event)));
-    });
+    controller.subscribe_profile();
+    if profiles.error().is_some() {
+        controller.open_profiles(false);
+    }
 
     std::thread::Builder::new()
         .name("runbay-pipe".into())
         .spawn(move || listener.serve(move |pipe| handle_connection(&host, pipe)))
         .context("cannot start the pipe server")?;
 
-    controller.show_window();
+    if profiles.error().is_none() {
+        controller.show_window();
+    }
     controller.start_update_checks();
     slint::run_event_loop_until_quit().context("the event loop failed")?;
-    manager.stop_all(Duration::from_secs(5));
+    profiles.current().manager.stop_all(Duration::from_secs(5));
     Ok(())
 }
 
@@ -196,9 +204,12 @@ fn with_controller(f: impl FnOnce(&Rc<Controller>)) {
 
 #[derive(Default)]
 struct State {
+    /// Startup recovery temporarily shows Full before opening the saved mode.
+    recovering: bool,
     apps: Vec<LoadedApp>,
     expanded_folders: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     action_filters: HashMap<String, String>,
+    images: RefCell<HashMap<PathBuf, Option<slint::Image>>>,
     history_action_keys: Vec<(bool, String)>,
     groups: Groups,
     home: home::HomeView,
@@ -244,9 +255,8 @@ struct State {
 
 struct Controller {
     window: slint::Weak<MainWindow>,
-    manager: RunManager,
-    store: Store,
-    settings: Arc<RwLock<Settings>>,
+    runtime: RefCell<Runtime>,
+    profile_ui: RefCell<profiles::ProfileUi>,
     host: Arc<Host>,
     state: RefCell<State>,
     editor: RefCell<Option<editor::Draft>>,
@@ -263,6 +273,18 @@ struct Controller {
 }
 
 impl Controller {
+    fn store(&self) -> Store {
+        self.runtime.borrow().store.clone()
+    }
+
+    fn manager(&self) -> RunManager {
+        self.runtime.borrow().manager.clone()
+    }
+
+    fn settings(&self) -> Arc<RwLock<Settings>> {
+        self.runtime.borrow().settings.clone()
+    }
+
     fn ui(&self) -> MainWindow {
         self.window
             .upgrade()
@@ -271,7 +293,7 @@ impl Controller {
 
     fn apply_theme(&self) {
         let ui = self.ui();
-        let mode = match self.settings.read().unwrap().theme {
+        let mode = match self.settings().read().unwrap().theme {
             ThemePref::System => 0,
             ThemePref::Light => 1,
             ThemePref::Dark => 2,
@@ -318,7 +340,7 @@ impl Controller {
             let c = c.clone();
             ui.on_stop_run(move |run| {
                 if let Some(c) = c() {
-                    c.manager.stop(&run);
+                    c.manager().stop(&run);
                 }
             });
         }
@@ -417,7 +439,7 @@ impl Controller {
             let c = c.clone();
             ui.on_open_data_folder(move |id| {
                 if let Some(c) = c() {
-                    let dir = c.store.app_dir(&id);
+                    let dir = c.store().app_dir(&id);
                     c.report(platform::open_path(&dir));
                 }
             });
@@ -558,19 +580,24 @@ impl Controller {
 
     /// Reloads apps and groups from disk and refreshes the navigation.
     fn reload_apps(&self) {
-        let apps = self.store.load_apps();
-        let groups = self.store.load_groups();
+        if self.host.profiles.error().is_some() {
+            self.refresh_nav();
+            return;
+        }
+        let apps = self.store().load_apps();
+        let groups = self.store().load_groups();
         let mut history = HashMap::new();
         for app in &apps {
             if let LoadedApp::Ok(app) = app {
                 history.insert(
                     app.id.clone(),
-                    self.store.history(&app.id).read().unwrap_or_default(),
+                    self.store().history(&app.id).read().unwrap_or_default(),
                 );
             }
         }
         {
             let mut st = self.state.borrow_mut();
+            st.images.borrow_mut().clear();
             st.apps = apps;
             st.groups = groups;
             st.history = history;
@@ -579,7 +606,12 @@ impl Controller {
     }
 
     fn start(&self, mut request: RunRequest) {
-        match self.manager.start(request.clone()) {
+        let result = (|| {
+            let _gate = self.profile_data_operation()?;
+            let runtime = self.runtime.borrow();
+            runtime.manager.start(request.clone())
+        })();
+        match result {
             Ok(StartOutcome::Started(run)) => {
                 self.display(Some(run.id()));
             }
@@ -620,7 +652,7 @@ impl Controller {
     }
 
     fn stop_app(&self, app_id: &str) {
-        for run in self.manager.active_for_app(app_id) {
+        for run in self.manager().active_for_app(app_id) {
             run.stop();
         }
     }
@@ -674,7 +706,11 @@ impl Controller {
                     self.reload_apps();
                     self.sync_single_use_editor(&info.app_id);
                 } else if info.log_path.is_some() {
-                    let records = self.store.history(&info.app_id).read().unwrap_or_default();
+                    let records = self
+                        .store()
+                        .history(&info.app_id)
+                        .read()
+                        .unwrap_or_default();
                     self.state
                         .borrow_mut()
                         .history
@@ -690,7 +726,7 @@ impl Controller {
 
     fn append_lines(&self, lines: &[OutputLine]) {
         let mut st = self.state.borrow_mut();
-        let limit = self.settings.read().unwrap().output_line_limit.max(100) as usize;
+        let limit = self.settings().read().unwrap().output_line_limit.max(100) as usize;
         let mut columns = st.columns;
         let rows: Vec<OutputRow> = lines
             .iter()
@@ -730,7 +766,7 @@ impl Controller {
         }
         self.ui().set_output_columns(0);
         if let Some(id) = &run_id {
-            if let Some(run) = self.manager.find(id) {
+            if let Some(run) = self.manager().find(id) {
                 let (first, lines) = run.lines();
                 self.state.borrow_mut().selection.reset(first);
                 self.append_lines(&lines);
@@ -745,7 +781,7 @@ impl Controller {
                                 stderr: false,
                             })
                             .collect();
-                        let limit = self.settings.read().unwrap().output_line_limit as usize;
+                        let limit = self.settings().read().unwrap().output_line_limit as usize;
                         let skip = lines.len().saturating_sub(limit);
                         self.state.borrow_mut().selection.reset(skip as u64);
                         self.append_lines(&lines[skip..]);
@@ -766,7 +802,7 @@ impl Controller {
         let st = self.state.borrow();
         for (app_id, records) in &st.history {
             if let Some(r) = records.iter().find(|r| r.run_id == run_id) {
-                let path = self.store.history(app_id).log_path(r);
+                let path = self.store().history(app_id).log_path(r);
                 return Some((r.clone(), path));
             }
         }
@@ -775,7 +811,7 @@ impl Controller {
 
     fn displayed_run(&self) -> Option<Run> {
         let id = self.state.borrow().displayed.clone()?;
-        self.manager.find(&id)
+        self.manager().find(&id)
     }
 
     /// Sets `Clock.now` in every window, and keeps it ticking only while runs are active so
@@ -800,7 +836,7 @@ impl Controller {
         };
         set_clock();
         let mut timer = self.clock_timer.borrow_mut();
-        if self.manager.active().is_empty() {
+        if self.manager().active().is_empty() {
             *timer = None;
         } else if timer.is_none() {
             let t = slint::Timer::default();
@@ -859,7 +895,7 @@ impl Controller {
         ui.set_output_run_id(displayed.clone().unwrap_or_default().into());
 
         let mut tabs: Vec<RunRow> = self
-            .manager
+            .manager()
             .active()
             .iter()
             .map(|r| convert::run_row(&r.info(), displayed.as_deref(), true))
@@ -867,7 +903,7 @@ impl Controller {
         if let Some(id) = &displayed
             && !tabs.iter().any(|t| t.run_id.as_str() == id)
         {
-            if let Some(run) = self.manager.find(id) {
+            if let Some(run) = self.manager().find(id) {
                 tabs.push(convert::run_row(&run.info(), displayed.as_deref(), true));
             } else if let Some((record, _)) = self.find_record(id)
                 && record.single_use
@@ -947,7 +983,7 @@ impl Controller {
         self.refresh_home();
         self.sync_clock();
         let agent_running = self
-            .manager
+            .manager()
             .active()
             .iter()
             .any(|r| r.info().agent.is_some());
@@ -957,8 +993,18 @@ impl Controller {
         self.refresh_tray();
     }
 
+    fn cached_profile_image(&self, path: PathBuf) -> Option<slint::Image> {
+        self.state
+            .borrow()
+            .images
+            .borrow_mut()
+            .entry(path)
+            .or_insert_with_key(|path| convert::load_image(path))
+            .clone()
+    }
+
     fn app_row(&self, app: &AppDef, history: &[RunRecord], displayed: Option<&str>) -> AppRow {
-        let active = self.manager.active_for_app(&app.id);
+        let active = self.manager().active_for_app(&app.id);
         let active_infos: Vec<_> = active.iter().map(Run::info).collect();
         let button = |action: &crate::data::ActionDef| -> ActionButton {
             let running = active_infos.iter().find(|r| r.action_id == action.id);
@@ -969,9 +1015,9 @@ impl Controller {
                 _ => action.script.is_some(),
             };
             let image = self
-                .store
+                .store()
                 .action_icon_path(app, &action.id)
-                .and_then(|path| slint::Image::load_from_path(&path).ok());
+                .and_then(|path| self.cached_profile_image(path));
             ActionButton {
                 id: action.id.clone().into(),
                 name: action.name.clone().into(),
@@ -1050,7 +1096,7 @@ impl Controller {
             .map(|i| convert::run_row(i, displayed, false))
             .collect();
         let mut seen: Vec<String> = active_infos.iter().map(|i| i.run_id.clone()).collect();
-        if let Some(last) = self.manager.last_for_app(&app.id) {
+        if let Some(last) = self.manager().last_for_app(&app.id) {
             let info = last.info();
             if !seen.contains(&info.run_id) {
                 seen.push(info.run_id.clone());
@@ -1092,12 +1138,11 @@ impl Controller {
         };
 
         let (icon, has_icon) = match &app.icon {
-            Some(file) => {
-                match slint::Image::load_from_path(&self.store.app_dir(&app.id).join(file)) {
-                    Ok(image) => (image, true),
-                    Err(_) => (slint::Image::default(), false),
-                }
-            }
+            Some(file) => match self.cached_profile_image(self.store().app_dir(&app.id).join(file))
+            {
+                Some(image) => (image, true),
+                None => (slint::Image::default(), false),
+            },
             None => (slint::Image::default(), false),
         };
 
@@ -1205,19 +1250,27 @@ impl Controller {
     }
 
     fn remove_confirmed(&self) {
+        let _operation = match self.profile_data_operation() {
+            Ok(gate) => gate,
+            Err(e) => {
+                self.snackbar(format!("{e:#}"));
+                return;
+            }
+        };
         let ui = self.ui();
         ui.set_confirm_visible(false);
         let Some(id) = self.state.borrow_mut().confirm_app.take() else {
             return;
         };
-        let gate = self.manager.start_gate(&id);
+        let gate = self.manager().start_gate(&id);
         let _start = gate.lock().unwrap();
-        for run in self.manager.active_for_app(&id) {
+        for run in self.manager().active_for_app(&id) {
             run.stop();
             run.wait(Duration::from_secs(10));
         }
-        let _mutation = self.store.app_mutation();
-        self.report(self.store.delete_app(&id));
+        let store = self.store();
+        let _mutation = store.app_mutation();
+        self.report(self.store().delete_app(&id));
         self.reload_apps();
     }
 }

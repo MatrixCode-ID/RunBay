@@ -1,5 +1,6 @@
 // Shared building blocks: icon buttons, status badges, chips, avatars, and dialogs.
 
+import { ProfileBridge } from "types.slint";
 import { Theme, Icons } from "theme.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { OutputRow, ActionTreeRow, ActionTreeBridge, AppRow, AppDrag } from "types.slint";
@@ -58,6 +59,7 @@ export component MenuEntry inherits Rectangle {
     in property <bool> danger;
     in property <bool> selected;
     in property <bool> checkable;
+    in property <bool> section-start;
     in property <bool> highlighted;
     in property <bool> first;
     in property <bool> last;
@@ -87,6 +89,13 @@ export component MenuEntry inherits Rectangle {
         border-bottom-right-radius: root.border-bottom-right-radius;
         background: root.foreground.with-alpha(!root.enabled ? 0 : touch.pressed ? 0.12
             : keys.has-focus || root.highlighted ? 0.1 : touch.has-hover ? 0.08 : 0);
+    }
+    if root.section-start: Rectangle {
+        y: -1px;
+        x: 8px;
+        width: parent.width - 16px;
+        height: 1px;
+        background: Theme.outline-variant;
     }
     HorizontalLayout {
         padding-left: 12px + root.indent;
@@ -148,6 +157,15 @@ export component MenuEntry inherits Rectangle {
 
 // An outlined selector whose popup uses the same Expressive menu as app actions.
 export component Dropdown inherits Rectangle {
+    in property <bool> commit-selection: true;
+    in property <string> label-override;
+    in property <image> leading-icon;
+    in property <bool> show-leading-icon;
+    in property <bool> show-chevron: true;
+    in property <[string]> option-details;
+    in property <int> action-start: -1;
+    callback selected-index(int);
+    public function show-menu() { root.open(true); }
     in property <[string]> model;
     in property <[int]> option-indents;
     in property <[int]> option-counts;
@@ -184,7 +202,7 @@ export component Dropdown inherits Rectangle {
     accessible-action-expand => { root.open(false); }
     forward-focus: keys;
 
-    changed model => { current-index = clamp(current-index, 0, max(0, model.length - 1)); }
+    changed model => { if root.commit-selection { current-index = clamp(current-index, 0, max(0, model.length - 1)); } }
 
     function open(keyboard: bool) {
         if enabled && model.length > 0 {
@@ -197,9 +215,10 @@ export component Dropdown inherits Rectangle {
     function dismiss() { menu.close(); if keyboard-open { keys.focus(); } }
     function choose(index: int) {
         if enabled && index >= 0 && index < model.length {
-            current-index = index;
-            root.selected(model[index]);
+            if root.commit-selection { current-index = index; }
             root.dismiss();
+            root.selected(model[index]);
+            root.selected-index(index);
         }
     }
     function move(delta: int) {
@@ -214,16 +233,24 @@ export component Dropdown inherits Rectangle {
     HorizontalLayout {
         padding-left: 12px;
         padding-right: root.right-padding;
+        alignment: root.show-value || root.show-chevron ? LayoutAlignment.stretch : LayoutAlignment.center;
         spacing: 8px;
-        Text {
-            text: root.show-value ? root.current-value : "";
+        if root.show-leading-icon: Image {
+            source: root.leading-icon;
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            colorize: Theme.on-surface-variant;
+        }
+        if root.show-value || root.show-chevron: Text {
+            text: root.show-value ? (root.label-override == "" ? root.current-value : root.label-override) : "";
             color: Theme.on-surface;
             font-size: Theme.body-medium;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
         }
-        Image {
+        if root.show-chevron: Image {
             source: Icons.expand-more;
             width: 18px;
             height: 18px;
@@ -291,10 +318,11 @@ export component Dropdown inherits Rectangle {
                     for value[index] in root.model: MenuEntry {
                         text: value;
                         indent: index < root.option-indents.length ? min(8, root.option-indents[index]) * 12px : 0px;
-                        detail: index < root.option-counts.length ? root.option-counts[index] + "" : "";
+                        detail: index < root.option-details.length ? root.option-details[index] : index < root.option-counts.length ? root.option-counts[index] + "" : "";
                         has-icon: false;
                         selected: index == root.current-index;
-                        checkable: true;
+                        checkable: root.action-start < 0 || index < root.action-start;
+                        section-start: index == root.action-start;
                         highlighted: root.keyboard-open && index == root.active-index;
                         first: index == 0;
                         last: index == root.model.length - 1;
@@ -304,6 +332,23 @@ export component Dropdown inherits Rectangle {
             }
         }
     }
+}
+
+export component ProfileSelector inherits Dropdown {
+    visible: ProfileBridge.menu-labels.length > 0;
+    height: self.visible ? Theme.control-height : 0px;
+    accessible-label: "Profiles";
+    accessible-value: ProfileBridge.active-name;
+    commit-selection: false;
+    show-leading-icon: true;
+    leading-icon: Icons.layers;
+    label-override: ProfileBridge.active-name;
+    model: ProfileBridge.menu-labels;
+    option-details: ProfileBridge.menu-details;
+    current-index: ProfileBridge.active-index;
+    action-start: ProfileBridge.names.length;
+    enabled: !ProfileBridge.busy;
+    selected-index(index) => { ProfileBridge.menu(index); }
 }
 
 export component FilterChip inherits Rectangle {

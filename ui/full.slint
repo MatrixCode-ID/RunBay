@@ -2,9 +2,9 @@
 
 import { ListView, LineEdit, TextEdit, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ActionBar, HiddenRunChip, PanelSplitter, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, DialogFrame, PillButton, TooltipContent, OutputView, ConsoleThemeButton, TitleBar, MenuSurface, MenuEntry, Dropdown, TextField, AppName } from "components.slint";
-import { Span, OutputRow, ActionButton, RunRow, AppRow, HomeRow, Clock, AppDrag } from "types.slint";
-import { EditorPage, GroupBridge, GroupManagerPage, SettingsPage, HistoryFlyout, AboutDialog, AgentConnectionResult, SettingsBridge } from "pages.slint";
+import { ActionBar, HiddenRunChip, PanelSplitter, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, DialogFrame, PillButton, TooltipContent, OutputView, ConsoleThemeButton, TitleBar, MenuSurface, MenuEntry, Dropdown, TextField, AppName, ProfileSelector } from "components.slint";
+import { Span, OutputRow, ActionButton, RunRow, AppRow, HomeRow, Clock, AppDrag, ProfileBridge } from "types.slint";
+import { EditorPage, GroupBridge, GroupManagerPage, SettingsPage, HistoryFlyout, AboutDialog, AgentConnectionResult, SettingsBridge, ProfileDialog } from "pages.slint";
 
 component AppCard inherits Rectangle {
     in property <AppRow> app;
@@ -235,6 +235,12 @@ export component MainWindow inherits Window {
     in property <bool> home-has-branches;
     out property <bool> home-group-popup-open: group-dropdown.expanded;
     out property <string> home-query: find.text;
+    out property <bool> profile-menu-open: nav-profile.expanded;
+    public function show-profile-menu() { nav-profile.show-menu(); }
+    public function clear-profile-view() {
+        find.text = "";
+        app-list.content-y = 0px;
+    }
     callback home-group-selected(int);
     callback home-find(string);
     callback home-toggle-group(string);
@@ -406,6 +412,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                    HorizontalLayout {
+                        visible: ProfileBridge.menu-labels.length > 0;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: self.visible ? 8px : 0px;
+                        nav-profile := ProfileSelector { }
                     }
                     HorizontalLayout {
                         padding-left: 12px;
@@ -837,9 +850,11 @@ export component MainWindow inherits Window {
     if page == "settings": SettingsPage {
         y: root.caption-height;
         height: parent.height - root.caption-height;
-        close => { root.page = ""; }
+        close => { if ProfileBridge.opened { root.page = ""; } else { ProfileBridge.category = 3; } }
         show-about => { root.about-visible = true; }
     }
+
+    if ProfileBridge.dialog != "": ProfileDialog { }
 
     if SettingsBridge.connection-result-open: AgentConnectionResult {
         dismissed => { SettingsBridge.connection-result-open = false; }

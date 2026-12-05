@@ -190,18 +190,28 @@ fn open_stream(
 
 /// Pumps opaque MCP messages until the client closes stdin.
 pub fn run_bridge(options: BridgeOptions) -> Result<()> {
-    let root = options
+    let isolated = options
         .gui_args
         .windows(2)
         .find(|w| w[0] == "--data-dir")
-        .map(|w| PathBuf::from(&w[1]))
-        .unwrap_or_else(crate::data::Store::configured_root);
-    // Do not build a catalog here: an old bridge must discover the new GUI's tools.
-    let cached = crate::data::atomic::read_json::<Value>(&root.join("meta/mcp-cache.json"))
-        .ok()
-        .filter(|v| {
-            v["serverInfo"].is_object() && v["tools"].is_array() && v["capabilities"].is_object()
-        });
+        .map(|w| PathBuf::from(&w[1]));
+    let roots = match isolated {
+        Some(root) => vec![root],
+        None => crate::data::profiles::Profiles::runtime_root()
+            .into_iter()
+            .chain([crate::data::Store::configured_root()])
+            .collect(),
+    };
+    // Cached discovery is an optimization; the live GUI remains authoritative.
+    let cached = roots.into_iter().find_map(|root| {
+        crate::data::atomic::read_json::<Value>(&root.join("meta/mcp-cache.json"))
+            .ok()
+            .filter(|v| {
+                v["serverInfo"].is_object()
+                    && v["tools"].is_array()
+                    && v["capabilities"].is_object()
+            })
+    });
     let bridge = Bridge { options };
     let session = format!(
         "{}-{}",

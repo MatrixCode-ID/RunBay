@@ -6,8 +6,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
-use super::host::{Host, Undo};
+use super::host::{Host, ToolHost, Undo};
 use crate::ansi;
+use crate::data::profiles::{
+    AddKind, CopySelection, Deletion, ProfileEdit, Profiles, Runtime, StartupMode, Target,
+};
 use crate::data::{
     ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey, IconSize, LoadedApp,
     Retention, RunRecord, RunStatus, Shell, Source, ThemePref, WhenRunning, action_tree, ids,
@@ -57,7 +60,7 @@ fn parse<T: serde::de::DeserializeOwned>(args: &Value, name: &str) -> Result<Opt
     }
 }
 
-fn load_app(host: &Host, id: &str) -> Result<AppDef> {
+fn load_app(host: &ToolHost<'_>, id: &str) -> Result<AppDef> {
     match host.store.load_app(id) {
         LoadedApp::Ok(app) => Ok(app),
         LoadedApp::Errored { error, .. } if host.store.app_dir(id).exists() => {
@@ -67,7 +70,7 @@ fn load_app(host: &Host, id: &str) -> Result<AppDef> {
     }
 }
 
-fn app_name(host: &Host, id: &str) -> String {
+fn app_name(host: &ToolHost<'_>, id: &str) -> String {
     match host.store.load_app(id) {
         LoadedApp::Ok(app) => app.name,
         _ => id.to_string(),
@@ -75,7 +78,7 @@ fn app_name(host: &Host, id: &str) -> String {
 }
 
 /// The operation of a tool call in plain words, for the confirmation dialog.
-pub fn describe(host: &Host, tool: &str, args: &Value) -> String {
+pub(super) fn describe(host: &ToolHost<'_>, tool: &str, args: &Value) -> String {
     let app = || {
         opt_str(args, "app_id")
             .map(|id| app_name(host, id))
@@ -148,14 +151,15 @@ pub fn describe(host: &Host, tool: &str, args: &Value) -> String {
 }
 
 /// Executes a tool; `progress` receives new output lines while a run is waited on.
-pub fn execute(
-    host: &Host,
+pub(super) fn execute(
+    host: &ToolHost<'_>,
     agent: &str,
     tool: &str,
     args: &Value,
     progress: &mut dyn FnMut(u64, Vec<String>),
+    gate: std::sync::MutexGuard<'_, ()>,
 ) -> Result<Value> {
-    let _mutation = matches!(
+    let mutation = matches!(
         tool,
         "create_app"
             | "update_app"
@@ -175,28 +179,54 @@ pub fn execute(
             let (record, app_id) = find_run(host, id)?;
             Ok(record_json(host, &app_id, &record))
         }
-        "read_output" => read_output(host, args),
-        "get_settings" => Ok(serde_json::to_value(&*host.settings.read().unwrap())?),
-        "run_action" => run_action(host, agent, args, progress),
-        "run_once" => run_once(host, agent, args, progress),
+        "read_output" => Ok(qualified(read_output(host, args)?, host)),
+        "get_settings" => {
+            let mut value = serde_json::to_value(&*host.settings.read().unwrap())?;
+            value["profile_id"] = json!(host.target.id);
+            Ok(value)
+        }
+        "run_action" | "run_once" => {
+            let run = if tool == "run_action" {
+                start_action(host, agent, args, arg_str(args, "action_id")?, false)?
+            } else {
+                run_once(host, agent, args)?
+            };
+            drop(mutation);
+            drop(gate);
+            Ok(qualified(run_response(&run, args, progress), host))
+        }
         "wait_run" => {
+            let id = arg_str(args, "run_id")?;
+            let Some(run) = host.manager.find(id) else {
+                let (record, app) = find_run(host, id)?;
+                let mut value = record_json(host, &app, &record);
+                value["finished"] = json!(record.status != RunStatus::Running);
+                let tail = opt_u64(args, "tail").map_or(DEFAULT_TAIL, |t| t as usize);
+                if tail > 0 {
+                    value["tail"] =
+                        read_output(host, &json!({"run_id": id, "tail": tail}))?["lines"].clone();
+                }
+                return Ok(value);
+            };
+            drop(mutation);
+            drop(gate);
+            let timeout = opt_u64(args, "timeout_seconds").unwrap_or(DEFAULT_TIMEOUT);
+            let tail = opt_u64(args, "tail").map_or(DEFAULT_TAIL, |t| t as usize);
+            Ok(qualified(wait(&run, timeout, tail, progress), host))
+        }
+        "stop_run" => {
             let id = arg_str(args, "run_id")?;
             let run = host
                 .manager
                 .find(id)
-                .with_context(|| format!("run \"{id}\" is not active or recent"))?;
-            let timeout = opt_u64(args, "timeout_seconds").unwrap_or(DEFAULT_TIMEOUT);
-            let tail = opt_u64(args, "tail").map_or(DEFAULT_TAIL, |t| t as usize);
-            Ok(wait(&run, timeout, tail, progress))
-        }
-        "stop_run" => {
-            let id = arg_str(args, "run_id")?;
+                .with_context(|| format!("run \"{id}\" is not running"))?;
             if !host.manager.stop(id) {
                 bail!("run \"{id}\" is not running");
             }
-            let run = host.manager.find(id).context("the run disappeared")?;
+            drop(mutation);
+            drop(gate);
             run.wait(Duration::from_secs(10));
-            Ok(run_json(&run, 0, run.is_done()))
+            Ok(qualified(run_json(&run, 0, run.is_done()), host))
         }
         "create_app" => create_app(host, agent, args),
         "update_app" => update_app(host, agent, args),
@@ -210,7 +240,7 @@ pub fn execute(
     }
 }
 
-fn last_status(host: &Host, app_id: &str) -> Option<String> {
+fn last_status(host: &ToolHost<'_>, app_id: &str) -> Option<String> {
     if !host.manager.active_for_app(app_id).is_empty() {
         return Some("running".into());
     }
@@ -229,7 +259,7 @@ fn last_status(host: &Host, app_id: &str) -> Option<String> {
     }
 }
 
-fn list_apps(host: &Host) -> Result<Value> {
+fn list_apps(host: &ToolHost<'_>) -> Result<Value> {
     let apps: Vec<Value> = host
         .store
         .load_apps()
@@ -260,7 +290,7 @@ fn list_apps(host: &Host) -> Result<Value> {
     Ok(json!({ "apps": apps }))
 }
 
-fn get_app(host: &Host, id: &str) -> Result<Value> {
+fn get_app(host: &ToolHost<'_>, id: &str) -> Result<Value> {
     let app = load_app(host, id)?;
     let mut value = serde_json::to_value(&app)?;
     let scripts: Map<String, Value> = app
@@ -277,12 +307,14 @@ fn get_app(host: &Host, id: &str) -> Result<Value> {
         })
         .collect();
     value["scripts"] = Value::Object(scripts);
+    value["profile_id"] = json!(host.target.id);
     value["dataFolder"] = Value::String(host.store.app_dir(id).to_string_lossy().into_owned());
     Ok(value)
 }
 
 fn info_record(info: &RunInfo) -> RunRecord {
     RunRecord {
+        archived: false,
         run_id: info.run_id.clone(),
         action_id: info.action_id.clone(),
         action_name: Some(info.action_name.clone()),
@@ -298,7 +330,7 @@ fn info_record(info: &RunInfo) -> RunRecord {
 }
 
 /// Finds a run in memory or in any app's history. Returns the record and its app id.
-fn find_run(host: &Host, run_id: &str) -> Result<(RunRecord, String)> {
+fn find_run(host: &ToolHost<'_>, run_id: &str) -> Result<(RunRecord, String)> {
     if let Some(run) = host.manager.find(run_id) {
         let info = run.info();
         let mut record = info_record(&info);
@@ -318,7 +350,7 @@ fn find_run(host: &Host, run_id: &str) -> Result<(RunRecord, String)> {
     bail!("there is no run \"{run_id}\"")
 }
 
-fn record_json(host: &Host, app_id: &str, r: &RunRecord) -> Value {
+fn record_json(host: &ToolHost<'_>, app_id: &str, r: &RunRecord) -> Value {
     let log = if r.log.is_empty() {
         None
     } else if std::path::Path::new(&r.log).is_absolute() {
@@ -335,6 +367,7 @@ fn record_json(host: &Host, app_id: &str, r: &RunRecord) -> Value {
     json!({
         "run_id": r.run_id,
         "app_id": app_id,
+        "profile_id": host.target.id,
         "action_id": r.action_id,
         "actionName": r.action_name,
         "singleUse": r.single_use,
@@ -350,7 +383,7 @@ fn record_json(host: &Host, app_id: &str, r: &RunRecord) -> Value {
 
 /// Every run known on disk or in memory (memory wins: it has the live status and includes
 /// runs without history), with its app id. `app_filter` limits it to one app.
-pub(crate) fn all_runs(host: &Host, app_filter: Option<&str>) -> Vec<(RunRecord, String)> {
+pub(crate) fn all_runs(host: &Runtime, app_filter: Option<&str>) -> Vec<(RunRecord, String)> {
     let mut runs: Vec<(RunRecord, String)> = Vec::new();
     for loaded in host.store.load_apps() {
         let id = loaded.id().to_string();
@@ -388,7 +421,7 @@ pub(crate) fn all_runs(host: &Host, app_filter: Option<&str>) -> Vec<(RunRecord,
     runs
 }
 
-fn list_runs(host: &Host, args: &Value) -> Result<Value> {
+fn list_runs(host: &ToolHost<'_>, args: &Value) -> Result<Value> {
     let app_filter = opt_str(args, "app_id");
     let action_filter = opt_str(args, "action_id");
     let status_filter = opt_str(args, "status")
@@ -410,7 +443,7 @@ fn list_runs(host: &Host, args: &Value) -> Result<Value> {
     }))
 }
 
-fn read_output(host: &Host, args: &Value) -> Result<Value> {
+fn read_output(host: &ToolHost<'_>, args: &Value) -> Result<Value> {
     let id = arg_str(args, "run_id")?;
     let tail = opt_u64(args, "tail").map(|t| t as usize);
     let offset = opt_u64(args, "offset");
@@ -525,18 +558,8 @@ fn wait(
     }
 }
 
-fn run_action(
-    host: &Host,
-    agent: &str,
-    args: &Value,
-    progress: &mut dyn FnMut(u64, Vec<String>),
-) -> Result<Value> {
-    let run = start_action(host, agent, args, arg_str(args, "action_id")?, false)?;
-    Ok(run_response(&run, args, progress))
-}
-
 fn start_action(
-    host: &Host,
+    host: &ToolHost<'_>,
     agent: &str,
     args: &Value,
     action_id: &str,
@@ -587,12 +610,7 @@ fn run_response(run: &Run, args: &Value, progress: &mut dyn FnMut(u64, Vec<Strin
     }
 }
 
-fn run_once(
-    host: &Host,
-    agent: &str,
-    args: &Value,
-    progress: &mut dyn FnMut(u64, Vec<String>),
-) -> Result<Value> {
+fn run_once(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Run> {
     let app_id = arg_str(args, "app_id")?;
     let name = arg_str(args, "name")?.trim();
     let script = arg_str(args, "script")?;
@@ -646,10 +664,10 @@ fn run_once(
         agent,
         format!("{agent} ran a single-use action in {app_name}"),
     );
-    Ok(run_response(&run, args, progress))
+    Ok(run)
 }
 
-fn create_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+fn create_app(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     let settings = host.settings.read().unwrap().clone();
     let mut app = host.store.create_app(arg_str(args, "name")?, &settings)?;
     let result = (|| -> Result<()> {
@@ -702,7 +720,7 @@ fn apply_app_fields(app: &mut AppDef, args: &Value) -> Result<()> {
     Ok(())
 }
 
-fn update_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+fn update_app(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     let id = arg_str(args, "app_id")?;
     let mut app = load_app(host, id)?;
     let before = host.snapshot(id)?;
@@ -727,7 +745,7 @@ fn update_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     Ok(json!({ "app": app }))
 }
 
-fn delete_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+fn delete_app(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     let id = arg_str(args, "app_id")?;
     let gate = host.manager.start_gate(id);
     let _start = gate.lock().unwrap();
@@ -752,7 +770,7 @@ fn delete_app(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     Ok(json!({ "deleted": id }))
 }
 
-fn set_app_icon(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+fn set_app_icon(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     let id = arg_str(args, "app_id")?;
     let source = std::path::PathBuf::from(arg_str(args, "path")?);
     let ext = crate::data::icon_extension(&source)
@@ -772,7 +790,7 @@ fn set_app_icon(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     Ok(json!({ "icon": app.icon }))
 }
 
-fn set_action_icon(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+fn set_action_icon(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     let app_id = arg_str(args, "app_id")?;
     let action_id = arg_str(args, "action_id")?;
     let mut app = load_app(host, app_id)?;
@@ -806,7 +824,7 @@ fn set_action_icon(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     Ok(json!({ "iconFile": app.action(action_id).and_then(|a| a.icon_file.clone()) }))
 }
 
-fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+fn set_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     if args.get("singleUse").is_some() || args.get("single_use").is_some() {
         bail!("use run_once to create and start a single-use action");
     }
@@ -1054,7 +1072,7 @@ fn set_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     Ok(json!({ "action": action }))
 }
 
-fn delete_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+fn delete_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     let app_id = arg_str(args, "app_id")?;
     let original = load_app(host, app_id)?;
     let mut app = original.clone();
@@ -1120,7 +1138,7 @@ fn delete_action(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     } }))
 }
 
-fn update_settings(host: &Host, agent: &str, args: &Value) -> Result<Value> {
+fn update_settings(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     if args.get("mcp_access").is_some() {
         bail!("MCP access can only be changed in RunBay itself");
     }
@@ -1154,10 +1172,28 @@ fn update_settings(host: &Host, agent: &str, args: &Value) -> Result<Value> {
         if v < 100 {
             bail!("output_line_limit must be at least 100");
         }
-        s.output_line_limit = v as u32;
+        s.output_line_limit = u32::try_from(v).context("output_line_limit is too large")?;
     }
     if let Some(v) = parse::<WhenRunning>(args, "default_when_running")? {
         s.default_when_running = v;
+    }
+    if let Some(retention) = args.get("default_retention") {
+        if !retention.is_object() {
+            bail!("default_retention must be an object");
+        }
+        for (key, slot) in [
+            ("build", &mut s.default_retention.build),
+            ("run", &mut s.default_retention.run),
+            ("build_run", &mut s.default_retention.build_run),
+            ("custom", &mut s.default_retention.custom),
+        ] {
+            if let Some(value) = parse::<Retention>(retention, key)? {
+                if matches!(value, Retention::Last { count: 0 }) {
+                    bail!("Retention count must be at least 1");
+                }
+                *slot = value;
+            }
+        }
     }
     if let Some(limit) = parse::<u32>(args, "single_use_history")? {
         if !(1..=1000).contains(&limit) {
@@ -1168,9 +1204,7 @@ fn update_settings(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     if let Some(v) = opt_bool(args, "auto_update") {
         s.auto_update = v;
     }
-    host.store.save_settings(&s)?;
-    host.manager.set_line_limit(s.output_line_limit);
-    *host.settings.write().unwrap() = s.clone();
+    host.save_settings(&before, &s)?;
     host.changed(
         agent,
         format!("{agent} changed the settings"),
@@ -1179,6 +1213,193 @@ fn update_settings(host: &Host, agent: &str, args: &Value) -> Result<Value> {
     Ok(serde_json::to_value(&s)?)
 }
 
+fn qualified(mut value: Value, host: &Runtime) -> Value {
+    value["profile_id"] = json!(host.target.id);
+    value
+}
+
+pub(super) fn is_profile_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "list_profiles"
+            | "get_profile"
+            | "add_profile"
+            | "copy_profile"
+            | "update_profile"
+            | "activate_profile"
+            | "reload_profile"
+            | "delete_profile"
+            | "set_profile_startup"
+    )
+}
+
+pub(super) fn management_target<'a>(tool: &str, args: &'a Value) -> Result<Option<&'a str>> {
+    Ok(match tool {
+        "get_profile" | "update_profile" | "activate_profile" | "delete_profile" => {
+            Some(arg_str(args, "profile_id")?)
+        }
+        "reload_profile" => opt_str(args, "profile_id"),
+        "copy_profile" => Some(arg_str(args, "source_profile_id")?),
+        "set_profile_startup" if opt_str(args, "mode") == Some("default") => {
+            Some(arg_str(args, "profile_id")?)
+        }
+        _ => None,
+    })
+}
+
+pub(super) fn describe_profile(
+    tool: &str,
+    args: &Value,
+    profiles: &Profiles,
+    target: Option<&Target>,
+) -> Result<String> {
+    let target = target.map(|target| profiles.get(&target.id)).transpose()?;
+    let label = target.map(|status| {
+        format!(
+            "{} ({}) at {}",
+            status.profile.name,
+            status.profile.id,
+            status.profile.folder.display()
+        )
+    });
+    let text = match tool {
+        "add_profile" | "copy_profile" => format!(
+            "{} profile \"{}\" at {}{}",
+            if tool == "add_profile" {
+                "Add"
+            } else {
+                "Copy to"
+            },
+            arg_str(args, "name")?,
+            arg_str(args, "folder")?,
+            label
+                .map(|label| format!(" from {label}"))
+                .unwrap_or_default()
+        ),
+        "activate_profile" | "reload_profile" | "update_profile" => {
+            let verb = match tool {
+                "activate_profile" => "Activate",
+                "reload_profile" => "Reload",
+                _ => "Edit",
+            };
+            let label = label.unwrap_or_else(|| "the current profile".into());
+            let folder = opt_str(args, "folder")
+                .map(|path| format!("; new folder: {path}"))
+                .unwrap_or_default();
+            let stop = if opt_bool(args, "stop_running") == Some(true) {
+                " (stop active runs if required)"
+            } else {
+                ""
+            };
+            format!("{verb} profile {label}{folder}{stop}")
+        }
+        "set_profile_startup" => format!(
+            "Set profile startup to {}",
+            label.unwrap_or_else(|| "Load last profile".into())
+        ),
+        _ => tool.replace('_', " "),
+    };
+    Ok(text)
+}
+
+pub(super) fn execute_profile(
+    host: &Host,
+    agent: &str,
+    tool: &str,
+    args: &Value,
+    target: Option<Target>,
+    deletion: Option<Deletion>,
+) -> Result<Value> {
+    let profiles = &host.profiles;
+    if matches!(
+        tool,
+        "activate_profile" | "reload_profile" | "update_profile"
+    ) {
+        let target = match target {
+            Some(target) => target,
+            None => profiles.capture(None)?,
+        };
+        let edit = if tool == "update_profile" {
+            let current = profiles.get(&target.id)?.profile;
+            Some(ProfileEdit {
+                name: opt_str(args, "name").map_or(current.name, str::to_owned),
+                description: description_update(args)?.unwrap_or(current.description),
+                folder: opt_str(args, "folder").map_or(current.folder, std::path::PathBuf::from),
+            })
+        } else {
+            None
+        };
+        return host.ui.transition(
+            profiles.clone(),
+            target,
+            edit,
+            tool == "reload_profile",
+            opt_bool(args, "stop_running").unwrap_or(false),
+        );
+    }
+    let _gate = profiles.operation()?;
+    if let Some(target) = &target
+        && tool != "get_profile"
+    {
+        profiles.validate_target(target)?;
+    }
+    let value = match tool {
+        "list_profiles" => {
+            let config = profiles.configuration();
+            return Ok(
+                json!({"profiles": profiles.list(), "startupMode": config.startup_mode, "defaultProfileId": config.default_profile_id, "error": profiles.error(), "fixed": profiles.fixed()}),
+            );
+        }
+        "get_profile" => return Ok(serde_json::to_value(profiles.get(&target.unwrap().id)?)?),
+        "add_profile" | "copy_profile" => {
+            let edit = ProfileEdit {
+                name: arg_str(args, "name")?.to_owned(),
+                folder: arg_str(args, "folder")?.into(),
+                description: description_update(args)?.flatten(),
+            };
+            let kind = if tool == "copy_profile" {
+                AddKind::Copy(
+                    arg_str(args, "source_profile_id")?,
+                    parse::<CopySelection>(args, "categories")?.unwrap_or_default(),
+                )
+            } else {
+                match arg_str(args, "mode")? {
+                    "new" => AddKind::New,
+                    "existing" => AddKind::Existing,
+                    _ => bail!("mode must be new or existing"),
+                }
+            };
+            serde_json::to_value(profiles.add(edit, kind)?)?
+        }
+        "delete_profile" => {
+            let target = target.unwrap();
+            profiles.remove(&target, deletion)?;
+            json!({"profile_id": target.id, "removed": true})
+        }
+        "set_profile_startup" => {
+            let mode = match arg_str(args, "mode")? {
+                "last" => StartupMode::Last,
+                "default" => StartupMode::Default,
+                _ => bail!("mode must be last or default"),
+            };
+            profiles.set_startup(mode, target.as_ref().map(|t| t.id.as_str()))?;
+            let config = profiles.configuration();
+            json!({"startupMode": config.startup_mode, "defaultProfileId": config.default_profile_id})
+        }
+        _ => bail!("unknown profile tool {tool}"),
+    };
+    let current = profiles.current();
+    host.ui.profile_changed(
+        &current.target,
+        agent,
+        format!(
+            "{agent}: {}",
+            describe_profile(tool, args, profiles, None).unwrap_or_else(|_| tool.replace('_', " "))
+        ),
+        None,
+    );
+    Ok(value)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

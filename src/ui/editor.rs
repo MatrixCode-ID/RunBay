@@ -35,6 +35,46 @@ pub struct Draft {
     action_icons: HashMap<String, IconChange>,
     app_env: Rc<VecModel<EnvRow>>,
     action_env: Rc<VecModel<EnvRow>>,
+    baseline: Option<DraftBaseline>,
+}
+
+struct DraftBaseline {
+    app: AppDef,
+    scripts: HashMap<String, String>,
+    disk: Option<DraftFiles>,
+}
+
+#[derive(PartialEq)]
+struct DraftFiles {
+    app: AppDef,
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+fn draft_files(store: &crate::data::Store, id: &str) -> Result<DraftFiles> {
+    let crate::data::LoadedApp::Ok(mut app) = store.load_app(id) else {
+        bail!("The app changed on disk or is no longer available.");
+    };
+    app.actions.items.retain(|a| !a.single_use);
+    let files = app
+        .icon
+        .iter()
+        .chain(
+            app.actions
+                .items
+                .iter()
+                .flat_map(|a| a.script.iter().chain(a.icon_file.iter())),
+        )
+        .map(|file| {
+            let path = store.app_dir(id).join(file);
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            Ok((path, bytes))
+        })
+        .collect::<std::io::Result<_>>()?;
+    Ok(DraftFiles { app, files })
 }
 
 impl Draft {
@@ -238,9 +278,19 @@ fn env_of(model: &VecModel<EnvRow>) -> Result<std::collections::BTreeMap<String,
 impl Controller {
     /// Opens the editor for an app, or for a new app when `id` is `None`.
     pub(super) fn open_editor(&self, id: Option<String>) {
-        let settings = self.settings.read().unwrap().clone();
-        let (app, is_new) = match id.and_then(|id| self.app(&id)) {
-            Some(app) => (app, false),
+        if self.host.profiles.error().is_some() {
+            self.open_profiles(false);
+            return;
+        }
+        let settings = self.settings().read().unwrap().clone();
+        let (app, is_new) = match id {
+            Some(id) => match self.store().load_app(&id) {
+                crate::data::LoadedApp::Ok(app) => (app, false),
+                crate::data::LoadedApp::Errored { error, .. } => {
+                    self.snackbar(error);
+                    return;
+                }
+            },
             None => (AppDef::new("new", "", &settings), true),
         };
         let scripts = app
@@ -252,7 +302,7 @@ impl Controller {
                 let text = if is_new {
                     String::new()
                 } else {
-                    self.store
+                    self.store()
                         .read_script(&app, &a.id)
                         .trim_start_matches('\u{feff}')
                         .to_string()
@@ -270,6 +320,7 @@ impl Controller {
             selected_structure: None,
             icon: None,
             action_icons: HashMap::new(),
+            baseline: None,
         };
         let ui = self.ui();
         let g = ui.global::<EditorBridge>();
@@ -295,7 +346,7 @@ impl Controller {
         g.set_error(SharedString::new());
         g.set_name(draft.app.name.clone().into());
         g.set_app_description(draft.app.description.as_deref().unwrap_or_default().into());
-        let groups = self.store.load_groups();
+        let groups = self.store().load_groups();
         let options = GroupOptions::app_choices(&groups, &draft.app.group);
         let group_index = options.index_of(&draft.app.group);
         g.set_group_labels(ModelRc::new(VecModel::from(options.labels)));
@@ -313,6 +364,16 @@ impl Controller {
         *self.editor.borrow_mut() = Some(draft);
         self.refresh_editor_icon();
         self.load_selected_action();
+        let _ = self.commit_action();
+        if let Some(draft) = self.editor.borrow_mut().as_mut() {
+            draft.baseline = Some(DraftBaseline {
+                app: draft.app.clone(),
+                scripts: draft.scripts.clone(),
+                disk: (!is_new)
+                    .then(|| draft_files(&self.store(), &draft.app.id).ok())
+                    .flatten(),
+            });
+        }
         ui.set_page("editor".into());
     }
 
@@ -321,13 +382,14 @@ impl Controller {
         let g = ui.global::<EditorBridge>();
         let editor = self.editor.borrow();
         let Some(d) = editor.as_ref() else { return };
-        let image = match &d.icon {
-            Some(IconChange::Set(path)) => slint::Image::load_from_path(path).ok(),
-            Some(IconChange::Remove) => None,
-            None => d.app.icon.as_ref().and_then(|file| {
-                slint::Image::load_from_path(&self.store.app_dir(&d.app.id).join(file)).ok()
-            }),
-        };
+        let image =
+            match &d.icon {
+                Some(IconChange::Set(path)) => convert::load_image(path),
+                Some(IconChange::Remove) => None,
+                None => d.app.icon.as_ref().and_then(|file| {
+                    convert::load_image(&self.store().app_dir(&d.app.id).join(file))
+                }),
+            };
         g.set_has_icon(image.is_some());
         g.set_icon(image.unwrap_or_default());
         g.set_initial(convert::initial(&g.get_name()).into());
@@ -336,11 +398,12 @@ impl Controller {
     /// The custom image of a draft action, including a pending change.
     fn draft_action_image(&self, d: &Draft, action: &ActionDef) -> Option<slint::Image> {
         match d.action_icons.get(&action.id) {
-            Some(IconChange::Set(path)) => slint::Image::load_from_path(path).ok(),
+            Some(IconChange::Set(path)) => convert::load_image(path),
             Some(IconChange::Remove) => None,
-            None => action.icon_file.as_ref().and_then(|file| {
-                slint::Image::load_from_path(&self.store.app_dir(&d.app.id).join(file)).ok()
-            }),
+            None => action
+                .icon_file
+                .as_ref()
+                .and_then(|file| convert::load_image(&self.store().app_dir(&d.app.id).join(file))),
         }
     }
 
@@ -352,7 +415,7 @@ impl Controller {
         let Some(d) = editor.as_ref() else { return };
         let selected = d.selection();
         let expanded = self.state.borrow();
-        let active = self.manager.active_for_app(&d.app.id);
+        let active = self.manager().active_for_app(&d.app.id);
         let mut tree = convert::action_tree_rows(
             &d.app.actions,
             expanded.expanded_folders.get(&d.app.id),
@@ -521,7 +584,7 @@ impl Controller {
         g.set_action_is_custom(action.kind == ActionKind::Custom);
         g.set_action_is_build_run(action.kind == ActionKind::BuildRun);
         g.set_action_has_script_file(
-            !d.is_new && self.store.script_path(&d.app, &action.id).is_some(),
+            !d.is_new && self.store().script_path(&d.app, &action.id).is_some(),
         );
     }
 
@@ -674,7 +737,7 @@ impl Controller {
             let result = (|| -> Result<()> {
                 let kind: ActionKind =
                     serde_json::from_value(serde_json::Value::String(kind.to_string()))?;
-                let settings = c.settings.read().unwrap().clone();
+                let settings = c.settings().read().unwrap().clone();
                 if let Some(d) = c.editor.borrow_mut().as_mut() {
                     d.add_action(kind, &settings)?;
                 }
@@ -712,7 +775,7 @@ impl Controller {
                         .app
                         .action(&id)
                         .is_some_and(|action| action.single_use)
-                    && c.manager
+                    && c.manager()
                         .active_for_app(&draft.app.id)
                         .iter()
                         .any(|run| run.info().action_id == id)
@@ -835,8 +898,10 @@ impl Controller {
                     .id
                     .clone();
                 // The script must exist on disk for the external editor.
-                let _mutation = c.store.app_mutation();
-                let crate::data::LoadedApp::Ok(mut app) = c.store.load_app(&d.app.id) else {
+                let _gate = c.profile_data_operation()?;
+                let store = c.store();
+                let _mutation = store.app_mutation();
+                let crate::data::LoadedApp::Ok(mut app) = c.store().load_app(&d.app.id) else {
                     bail!("save the app first");
                 };
                 if app.action(&action_id).is_none() {
@@ -848,13 +913,13 @@ impl Controller {
                 } else {
                     text
                 };
-                c.store.write_script(&mut app, &action_id, &text)?;
-                c.store.save_app(&app)?;
+                c.store().write_script(&mut app, &action_id, &text)?;
+                c.store().save_app(&app)?;
                 d.scripts.insert(action_id.clone(), text);
                 d.app.action_mut(&action_id).unwrap().script =
                     app.action(&action_id).unwrap().script.clone();
                 let path = c
-                    .store
+                    .store()
                     .script_path(&app, &action_id)
                     .context("no script file")?;
                 drop(editor);
@@ -872,7 +937,7 @@ impl Controller {
                 && let Some(action) = d.app.actions.items.get(d.selected)
             {
                 let action_id = action.id.clone();
-                let text = c.store.read_script(&app, &action_id);
+                let text = c.store().read_script(&app, &action_id);
                 c.ui()
                     .global::<EditorBridge>()
                     .set_script(text.trim_start_matches('\u{feff}').into());
@@ -983,14 +1048,16 @@ impl Controller {
     }
 
     fn keep_single_use(&self) -> Result<()> {
-        let _mutation = self.store.app_mutation();
+        let _gate = self.profile_data_operation()?;
+        let store = self.store();
+        let _mutation = store.app_mutation();
         {
             let mut draft = self.editor.borrow_mut();
             let draft = draft.as_mut().context("no app is being edited")?;
             let Some(EntryKey::Action(id)) = draft.selection() else {
                 bail!("no action is selected");
             };
-            let crate::data::LoadedApp::Ok(mut app) = self.store.load_app(&draft.app.id) else {
+            let crate::data::LoadedApp::Ok(mut app) = self.store().load_app(&draft.app.id) else {
                 bail!("the app no longer exists");
             };
             let action = app
@@ -999,7 +1066,7 @@ impl Controller {
                 .context("the single-use action has already finished")?;
             action.single_use = false;
             action.position.visible = false;
-            self.store.save_app(&app)?;
+            self.store().save_app(&app)?;
             if let Some(action) = draft.app.action_mut(&id) {
                 action.single_use = false;
                 action.position.visible = false;
@@ -1030,9 +1097,10 @@ impl Controller {
             });
             for action in app.actions.items.iter().filter(|action| action.single_use) {
                 if draft.app.action(&action.id).is_none() {
-                    draft
-                        .scripts
-                        .insert(action.id.clone(), self.store.read_script(&app, &action.id));
+                    draft.scripts.insert(
+                        action.id.clone(),
+                        self.store().read_script(&app, &action.id),
+                    );
                     draft.app.actions.items.push(action.clone());
                 }
             }
@@ -1046,14 +1114,81 @@ impl Controller {
         self.load_selected_action();
     }
 
+    pub(super) fn profile_draft_dirty(&self) -> bool {
+        if self.editor.borrow().is_none() {
+            return false;
+        }
+        if self.commit_action().is_err() {
+            return true;
+        }
+        let editor = self.editor.borrow();
+        let draft = editor.as_ref().unwrap();
+        let Some(baseline) = &draft.baseline else {
+            return true;
+        };
+        let ui = self.ui();
+        let g = ui.global::<EditorBridge>();
+        let mut app = draft.app.clone();
+        app.name = g.get_name().trim().to_owned();
+        app.description = optional_description(&g.get_app_description());
+        app.working_directory = g.get_working_directory().trim().to_owned();
+        app.shell = match g.get_shell_index() {
+            1 => Shell::Pwsh,
+            2 => Shell::Powershell,
+            _ => Shell::Auto,
+        };
+        app.group = g
+            .get_group_ids()
+            .row_data(g.get_group_index() as usize)
+            .unwrap_or_default()
+            .into();
+        let Ok(env) = env_of(&draft.app_env) else {
+            return true;
+        };
+        app.env = env;
+        let mut before = baseline.app.clone();
+        before.actions.items.retain(|a| !a.single_use);
+        app.actions.items.retain(|a| !a.single_use);
+        app != before
+            || app
+                .actions
+                .items
+                .iter()
+                .any(|a| draft.scripts.get(&a.id) != baseline.scripts.get(&a.id))
+            || draft.icon.is_some()
+            || !draft.action_icons.is_empty()
+    }
+
+    pub(super) fn save_profile_draft(&self) -> Result<()> {
+        self.save_editor_inner(true)
+    }
+
     /// Validates the draft and writes it to disk.
     fn save_editor(&self) -> Result<()> {
+        let _gate = self.profile_data_operation()?;
+        self.save_editor_inner(false)
+    }
+
+    fn save_editor_inner(&self, check_external: bool) -> Result<()> {
         self.commit_action()?;
-        let _mutation = self.store.app_mutation();
+        let store = self.store();
+        let _mutation = store.app_mutation();
         let ui = self.ui();
         let g = ui.global::<EditorBridge>();
         let mut editor = self.editor.borrow_mut();
         let d = editor.as_mut().context("no draft")?;
+        if check_external && !d.is_new {
+            let saved = d
+                .baseline
+                .as_ref()
+                .and_then(|baseline| baseline.disk.as_ref());
+            let current = draft_files(&store, &d.app.id).ok();
+            if saved.is_none() || saved != current.as_ref() {
+                let error = "The app or its files changed on disk after editing began. Review the external changes or discard the draft before reloading.";
+                self.editor_error(anyhow::anyhow!("{error}"));
+                bail!("{error}");
+            }
+        }
         let name = g.get_name().trim().to_string();
         if name.is_empty() {
             bail!("the app name is empty");
@@ -1067,7 +1202,7 @@ impl Controller {
         if change_group
             && !group.is_empty()
             && !self
-                .store
+                .store()
                 .load_groups()
                 .groups
                 .iter()
@@ -1077,11 +1212,11 @@ impl Controller {
         }
 
         let mut app = if d.is_new {
-            let settings = self.settings.read().unwrap().clone();
-            self.store.create_app(&name, &settings)?
+            let settings = self.settings().read().unwrap().clone();
+            self.store().create_app(&name, &settings)?
         } else {
-            self.store.ensure_unique_name(&name, Some(&d.app.id))?;
-            match self.store.load_app(&d.app.id) {
+            self.store().ensure_unique_name(&name, Some(&d.app.id))?;
+            match self.store().load_app(&d.app.id) {
                 crate::data::LoadedApp::Ok(app) => app,
                 _ => bail!("the app no longer exists"),
             }
@@ -1125,7 +1260,7 @@ impl Controller {
         app.validate().map_err(anyhow::Error::msg)?;
         for old in &previous.actions.items {
             if app.action(&old.id).is_none()
-                && self.manager.active_for_app(&app.id).iter().any(|run| {
+                && self.manager().active_for_app(&app.id).iter().any(|run| {
                     let info = run.info();
                     info.action_id == old.id
                         || (info.kind == ActionKind::BuildRun
@@ -1138,16 +1273,16 @@ impl Controller {
         for (action_id, text) in &d.scripts {
             if app.action(action_id).is_some() {
                 let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-                self.store.write_script(&mut app, action_id, &text)?;
+                self.store().write_script(&mut app, action_id, &text)?;
             }
         }
         // Scripts and images of removed actions.
         for old in &previous.actions.items {
             if app.action(&old.id).is_none() {
-                if let Some(path) = self.store.script_path(&previous, &old.id) {
+                if let Some(path) = self.store().script_path(&previous, &old.id) {
                     let _ = std::fs::remove_file(path);
                 }
-                if let Some(path) = self.store.action_icon_path(&previous, &old.id) {
+                if let Some(path) = self.store().action_icon_path(&previous, &old.id) {
                     let _ = std::fs::remove_file(path);
                 }
             }
@@ -1160,27 +1295,27 @@ impl Controller {
                 IconChange::Set(path) => {
                     let ext = icon_extension(path)
                         .context("the icon must be a .png, .ico, or .svg file")?;
-                    self.store
+                    self.store()
                         .set_action_icon(&mut app, action_id, path, &ext)?;
                 }
-                IconChange::Remove => self.store.remove_action_icon(&mut app, action_id),
+                IconChange::Remove => self.store().remove_action_icon(&mut app, action_id),
             }
         }
         match d.icon.clone() {
             Some(IconChange::Set(path)) => {
                 let ext =
                     icon_extension(&path).context("the icon must be a .png, .ico, or .svg file")?;
-                self.store.set_icon(&mut app, &path, &ext)?;
+                self.store().set_icon(&mut app, &path, &ext)?;
             }
             Some(IconChange::Remove) => {
                 if let Some(old) = app.icon.take() {
-                    let _ = std::fs::remove_file(self.store.app_dir(&app.id).join(old));
+                    let _ = std::fs::remove_file(self.store().app_dir(&app.id).join(old));
                 }
             }
             None => {}
         }
-        self.store.save_app(&app)?;
-        let _ = self.manager.apply_history_retention(&app);
+        self.store().save_app(&app)?;
+        let _ = self.manager().apply_history_retention(&app);
         *editor = None;
         drop(editor);
         ui.set_page("".into());
@@ -1316,9 +1451,8 @@ mod tests {
         );
         let controller = Rc::new(Controller {
             window: ui.as_weak(),
-            store,
-            manager,
-            settings,
+            runtime: RefCell::new(host.profiles.current()),
+            profile_ui: RefCell::new(Default::default()),
             host,
             state: RefCell::new(super::super::State::default()),
             editor: RefCell::new(None),
@@ -1415,7 +1549,7 @@ mod tests {
         for (index, name) in ["Alpha", "Beta", "Gamma"].into_iter().enumerate() {
             let mut app = AppDef::new(&name.to_lowercase(), name, &settings);
             app.order = (index as i32 + 1) * 10;
-            controller.store.save_app(&app).unwrap();
+            controller.store().save_app(&app).unwrap();
         }
         ui.set_page("".into());
         controller.reload_apps();
@@ -1575,7 +1709,7 @@ mod tests {
             {"id":"outside","name":"Outside"}
         ]}))
         .unwrap();
-        controller.store.save_groups(&groups).unwrap();
+        controller.store().save_groups(&groups).unwrap();
         for (index, (id, name)) in [
             ("alpha", "Find alpha"),
             ("beta", "Hidden beta"),
@@ -1588,7 +1722,7 @@ mod tests {
             let mut app = AppDef::new(id, name, &settings);
             app.group = "nested".into();
             app.order = (index as i32 + 1) * 10;
-            controller.store.save_app(&app).unwrap();
+            controller.store().save_app(&app).unwrap();
         }
         controller.reload_apps();
         ui.invoke_home_group_selected(1);
@@ -1637,13 +1771,13 @@ mod tests {
 
         let mut app = controller.app("gamma").unwrap();
         controller
-            .store
+            .store()
             .write_script(&mut app, "run", "Start-Sleep -Seconds 20")
             .unwrap();
-        controller.store.save_app(&app).unwrap();
+        controller.store().save_app(&app).unwrap();
         controller.reload_apps();
         let crate::runner::StartOutcome::Started(run) = controller
-            .manager
+            .manager()
             .start(crate::runner::RunRequest::ui("gamma", "run"))
             .unwrap()
         else {
@@ -1658,7 +1792,7 @@ mod tests {
         assert_eq!(controller.state.borrow().aggregate, "running");
         run.stop();
         run.wait(std::time::Duration::from_secs(5));
-        let saved = controller.store.load_window_state();
+        let saved = controller.store().load_window_state();
         assert_eq!(
             saved.home_group,
             crate::data::HomeGroup::Named("work".into())
@@ -1712,7 +1846,7 @@ mod tests {
         groups_ui.set_name("Renamed child".into());
         groups_ui.invoke_save();
         assert_eq!(groups_ui.get_error(), "");
-        let groups = controller.store.load_groups();
+        let groups = controller.store().load_groups();
         assert_eq!(groups.groups[1].name, "Renamed child");
         assert_eq!(groups.groups[1].parent_id.as_deref(), Some("outside"));
         assert_eq!(groups.groups[2].parent_id.as_deref(), Some("child"));
@@ -1722,14 +1856,14 @@ mod tests {
         assert_eq!(controller.app("gamma").unwrap().group, "outside");
         assert_eq!(controller.app("alpha").unwrap().group, "nested");
         assert_eq!(
-            controller.store.load_groups().groups[1]
+            controller.store().load_groups().groups[1]
                 .parent_id
                 .as_deref(),
             Some("outside")
         );
         assert!(
             !controller
-                .store
+                .store()
                 .load_window_state()
                 .collapsed_groups
                 .contains("child")
@@ -1742,13 +1876,28 @@ mod tests {
         settings.set_retention_build(2);
         settings.set_single_use_history("73".into());
         settings.invoke_changed();
-        let saved = controller.store.load_settings();
+        let saved = controller.store().load_settings();
         assert_eq!(saved.default_when_running, WhenRunning::Parallel);
         assert_eq!(saved.default_retention.build, Retention::Forever);
         assert_eq!(saved.single_use_history, 73);
         settings.set_single_use_history("1001".into());
         settings.invoke_changed();
-        assert_eq!(controller.store.load_settings().single_use_history, 73);
+        assert_eq!(controller.store().load_settings().single_use_history, 73);
+
+        let mut external = AppDef::new("draft-conflict", "Original", &saved);
+        controller.store().save_app(&external).unwrap();
+        controller.open_editor(Some(external.id.clone()));
+        assert!(!controller.profile_draft_dirty());
+        ui.global::<EditorBridge>().set_name("Local edits".into());
+        assert!(controller.profile_draft_dirty());
+        external.name = "External edits".into();
+        controller.store().save_app(&external).unwrap();
+        assert!(controller.save_profile_draft().is_err());
+        assert_eq!(ui.global::<EditorBridge>().get_name(), "Local edits");
+        let crate::data::LoadedApp::Ok(on_disk) = controller.store().load_app(&external.id) else {
+            panic!("app should still be readable");
+        };
+        assert_eq!(on_disk.name, "External edits");
     }
 
     #[test]
@@ -1762,6 +1911,7 @@ mod tests {
             selected_structure: None,
             icon: None,
             action_icons: HashMap::new(),
+            baseline: None,
             app_env: Rc::new(VecModel::default()),
             action_env: Rc::new(VecModel::default()),
         };

@@ -167,6 +167,7 @@ fn startup_removes_single_use_actions_and_retains_stopped_history() {
     let history = f.store().history(&app.id);
     history
         .append(&runbay::data::RunRecord {
+            archived: false,
             run_id: "interrupted".into(),
             action_id: "custom".into(),
             start,

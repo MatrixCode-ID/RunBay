@@ -104,7 +104,7 @@ impl Controller {
 
     /// Shows the window of the active mode.
     pub(super) fn show_window(&self) {
-        let state = self.store.load_window_state();
+        let state = self.host.profiles.window_state();
         let mode = self.state.borrow().mode;
         match mode {
             Mode::Full => self.focus_full(),
@@ -147,7 +147,7 @@ impl Controller {
     }
 
     fn icon_physical_size(&self) -> u32 {
-        let logical = self.settings.read().unwrap().icon_size.px() as f32;
+        let logical = self.settings().read().unwrap().icon_size.px() as f32;
         (logical * self.modes.icon.window().scale_factor()).round() as u32
     }
 
@@ -182,7 +182,7 @@ impl Controller {
 
     /// Toggles always on top for the active mode (Full mode does not use it).
     pub(super) fn toggle_always_on_top(&self) {
-        let mut s = self.settings.read().unwrap().clone();
+        let mut s = self.settings().read().unwrap().clone();
         match self.state.borrow().mode {
             Mode::Full => return,
             Mode::Compact => s.always_on_top_compact = !s.always_on_top_compact,
@@ -193,7 +193,7 @@ impl Controller {
 
     /// Applies always on top and the icon size to the mode windows.
     pub(super) fn apply_mode_settings(&self) {
-        let s = self.settings.read().unwrap().clone();
+        let s = self.settings().read().unwrap().clone();
         self.modes.compact.set_pinned(s.always_on_top_compact);
         self.modes.icon.set_pinned(s.always_on_top_icon);
         self.modes.popup.set_pinned(s.always_on_top_icon);
@@ -204,7 +204,7 @@ impl Controller {
     /// Shows or hides the taskbar buttons of the Full and Compact windows. It runs after
     /// every show, because the windowing backend may restore its own extended style.
     pub(super) fn apply_taskbar_buttons(&self) {
-        let s = self.settings.read().unwrap();
+        let s = self.settings().read().unwrap().clone();
         let ui = self.ui();
         for (window, visible, kind) in [
             (ui.window(), s.taskbar_full, Kind::Full),
@@ -243,7 +243,7 @@ impl Controller {
     /// Shows the output of an app's last run in the popup.
     fn open_output(&self, app_id: &str, run: &str) {
         let run_id = (!run.is_empty()).then(|| run.to_owned()).or_else(|| {
-            self.manager
+            self.manager()
                 .last_for_app(app_id)
                 .map(|r| r.id())
                 .or_else(|| {
@@ -255,9 +255,9 @@ impl Controller {
                         .map(|r| r.run_id.clone())
                 })
         });
-        let limit = self.settings.read().unwrap().output_line_limit.max(100) as usize;
+        let limit = self.settings().read().unwrap().output_line_limit.max(100) as usize;
         let (first, lines): (u64, Vec<OutputLine>) = match &run_id {
-            Some(id) => match self.manager.find(id) {
+            Some(id) => match self.manager().find(id) {
                 Some(run) => run.lines(),
                 None => self
                     .find_record(id)
@@ -297,7 +297,7 @@ impl Controller {
 
     pub(super) fn append_popup_lines(&self, lines: &[OutputLine]) {
         let mut st = self.state.borrow_mut();
-        let limit = self.settings.read().unwrap().output_line_limit.max(100) as usize;
+        let limit = self.settings().read().unwrap().output_line_limit.max(100) as usize;
         let model = st.popup.output.clone();
         let rows: Vec<OutputRow> = lines
             .iter()
@@ -333,10 +333,10 @@ impl Controller {
         let run_id = self.state.borrow().popup.run_id.clone();
         let busy = run_id
             .as_deref()
-            .and_then(|id| self.manager.find(id))
+            .and_then(|id| self.manager().find(id))
             .is_some_and(|run| run.info().is_busy());
         let (title, status, agent, duration, started) = match run_id.as_deref() {
-            Some(id) => match self.manager.find(id) {
+            Some(id) => match self.manager().find(id) {
                 Some(run) => {
                     let i = run.info();
                     (
@@ -418,9 +418,13 @@ impl Controller {
             "full" => self.switch_mode(Mode::Full),
             "compact" => self.switch_mode(Mode::Compact),
             "pin" => self.toggle_always_on_top(),
+            "profiles" => {
+                self.show_icon_popup("apps");
+                self.modes.popup.invoke_show_profile_menu();
+            }
             "copy-mcp-setup" => self.copy_mcp_setup(),
             "small" | "medium" | "large" => {
-                let mut s = self.settings.read().unwrap().clone();
+                let mut s = self.settings().read().unwrap().clone();
                 s.icon_size = match item {
                     "small" => IconSize::Small,
                     "large" => IconSize::Large,
@@ -550,7 +554,7 @@ impl Controller {
             let weak = Rc::downgrade(self);
             g.on_stop_run(move |run| {
                 if let Some(c) = weak.upgrade() {
-                    c.manager.stop(&run);
+                    c.manager().stop(&run);
                 }
             });
             let weak = Rc::downgrade(self);
@@ -687,6 +691,11 @@ impl Controller {
         let hide = {
             let st = self.state.borrow();
             st.full_for_dialog
+                && self
+                    .ui()
+                    .global::<crate::ProfileBridge>()
+                    .get_dialog()
+                    .is_empty()
                 && st.confirmations.is_empty()
                 && st.pending_ask.is_none()
                 && st.mode != Mode::Full

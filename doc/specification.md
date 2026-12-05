@@ -45,67 +45,65 @@ and stores the output of every run.
 - **App** — an application registered in RunBay to be built/run.
 - **Action** — a command belonging to an app, backed by a PowerShell script.
 - **Run** — one execution of an action; has output, exit code, duration, and status.
-- **Data folder** — the folder holding RunBay settings, registered apps, scripts,
-  and history. It defaults to `data/` next to the RunBay executable. Users can
-  choose another folder in Settings, including a folder inside a Git repository.
-  `--data-dir <path>` overrides this choice for that launch (§10).
+- **Profile** — a Windows user’s local registration of one independent RunBay
+  data folder. The registration has a stable ID, name, and optional description.
+- **Data folder** — the portable apps, scripts, icons, groups, action defaults,
+  and history belonging to one profile. A folder can be in its own Git checkout.
+- **Runtime context** — the active profile’s data store, runner, and loaded view,
+  identified by profile ID and generation.
 
 ## 4. Data folder layout
 
-RunBay's own metadata is kept apart from the data of registered apps. The active
-data folder has the same layout wherever it is stored. References to `data/`
-elsewhere in this document mean this active folder, except for the location
-pointer, which always stays in the default folder next to the executable.
-
-```
-<RunBay folder>/
-  RunBay.exe
-  data/
-    meta/
-      data-location.json          ← location pointer; always in this default folder
-
-<active data folder>/             ← defaults to <RunBay folder>/data/
-  meta/                           ← owned by RunBay itself
-    settings.json                 ← mode, theme, always on top, icon size, autostart, …
-    window-state.json             ← position/size per mode, last mode, expansion and Home group
-    groups.json                   ← groups, parent IDs, and sibling order
-    mcp-cache.json                ← GUI-owned MCP discovery cache
-  apps/                           ← registered apps
+```text
+<profile folder>/
+  meta/
+    settings.json       # action defaults and single-use history limit
+    window-state.json   # Home group, collapsed groups, and action-folder expansion
+    groups.json         # groups, parent IDs, and sibling order
+  apps/
     <app-id>/
-      app.json                    ← app definition + list of actions
-      icon.<png|ico|svg>           ← icon asset (optional)
+      app.json
+      icon.<png|ico|svg>
       actions/
-        <action-id>.ps1           ← script of each action
+        <action-id>.ps1
+        <action-id>.icon.<png|ico|svg>
       history/
-        index.jsonl               ← one line per run (summary)
+        index.jsonl
         <yyyy-MM>/
-          <run-id>.log            ← full output of a run
+          <run-id>.log
+%LOCALAPPDATA%/RunBay/
+  meta/
+    runbay.log
+    mcp-cache.json
+    update.json
+    update/
 ```
 
-- `<RunBay folder>/data/meta/data-location.json` stores `custom` (a boolean,
-  default `false`) and `path` (the chosen folder, or `null`). With `custom` off
-  or no path set, RunBay uses the default folder. A missing or corrupted pointer
-  also falls back to the default folder. This pointer is separate from
-  `settings.json`, so both the GUI and MCP bridge can resolve the data folder
-  before opening it.
-- A location change applies after RunBay restarts. The current session keeps
-  using its existing folder, and no data is moved or copied. On the next launch,
-  RunBay opens the selected folder and creates the required directories if needed.
-- `app-id` and `action-id`: unique, stable slugs (e.g. `my-app`, `build`).
-  Renaming the display name does not change the id.
-- `run-id`: `yyyyMMdd-HHmmss-<action-id>-<4 hex>`, so ids sort by time.
-- All JSON is written atomically (write to `*.tmp`, then rename) so files are not
-  corrupted if the process dies abruptly.
-- Removing an app deletes `apps/<app-id>/` including its history, after
-  confirmation.
+Local inventory and global preferences are in `HKCU\Software\RunBay`.
+`Configuration` is a Registry string containing JSON with `schemaVersion`,
+`revision`, `profiles` (ID, name, description, folder), `lastActiveProfileId`,
+`startupMode` (`last` or `default`), `defaultProfileId`, `globalSettings`,
+and `windowState`. Save the previous valid snapshot as `ConfigurationBackup`
+before replacing the primary value. Invalid or unsupported configuration
+requires recovery. A validated backup can be restored explicitly.
 
-- `meta/groups.json` contains a `groups` array. Each group has a stable `id`,
-  a display `name`, and an optional `parentId`. Existing entries without a
-  parent load as top-level groups. Sibling order follows the stored array.
-  The view treats groups with missing or cyclic parent links as roots.
-  Writes reject missing parents, self-parenting, and cycles.
-- A nonempty app group ID outside this array gets a top-level section named
-  after the ID. An empty group ID puts the app under Ungrouped.
+The first successful launch adopts the folder selected by the legacy location
+pointer in `<RunBay folder>/data/meta/data-location.json`, or the existing
+default `data/` folder. It registers that folder as **Default** in place and
+imports its machine-wide preferences and window geometry once. A fresh setup
+can initialize the default directory. An unavailable or invalid legacy
+selection enters recovery. Legacy profile settings remain readable with extra
+global fields ignored after import. Profile folders carry no portable identity
+manifest.
+
+Paths are absolute, normalized using Windows directory identity, and unique
+and non-overlapping. App and action IDs are stable slugs scoped to their
+profile. Run IDs sort by time and are looked up within a profile. Settings,
+definitions, and the history index use atomic file replacement. Group entries
+in `meta/groups.json` keep their stable ID, name, optional `parentId`, and
+sibling order. Apps referencing an unlisted group keep their synthetic group.
+Apps without a group appear under Ungrouped. New group writes reject invalid
+parent links. Invalid app definitions appear as error cards.
 
 ### 4.1 `app.json`
 
@@ -214,6 +212,10 @@ One JSON line per run, appended to the end of the file:
 Single-use records carry `singleUse: true` and the `actionName` at launch.
 Action History labels and filters them by that name, even if a permanent
 action later uses the same ID.
+
+A copied run whose ordinary action is absent from the destination carries
+`archived: true` and its action name. Retention keeps that snapshot independently
+of any action later added with the same ID.
 
 `status`: `running`, `success`, `failed`, `stopped`, `skipped` (the run part of a
 build+run cancelled because the build failed). On startup, `running` entries
@@ -374,9 +376,16 @@ application running does not schedule spinner redraws.
 ## 6. Display modes
 
 Modes are switched with a button in every mode and from the tray menu. The mode,
-and the position/size of each mode's window, are remembered in
-`window-state.json`. A position outside the monitors available at startup is
+and the position and size of each mode's window, are remembered in the Registry. A position outside the monitors available at startup is
 moved to the nearest monitor.
+
+Full places the Profiles selector below the RunBay header and above Action
+History. Compact places it beneath the caption, preserving the 360 px minimum
+width. Icon puts it at the top of the app popup and offers Profiles in its
+right-click menu. All use a scrollable Expressive menu with keyboard focus,
+the active check, and a startup-default marker when designated. Reload profile,
+Manage profiles, and Add profile follow the profile choices. Selection and
+reload preserve the display mode. Manage and Add open Settings > Profiles.
 
 ### 6.1 Full
 
@@ -582,8 +591,8 @@ App editor dialog (from Full; Compact/Icon open Full for this):
 ## 8. Settings
 
 Settings uses a neutral split layout with a persistent Back button and a
-200–208 px sidebar. Appearance, Startup & data, Action defaults, Updates, and
-Agents use 36 px navigation rows with 18 px icons and a purple selected
+200–208 px sidebar. Appearance, Startup & data, Action defaults, Profiles,
+Updates, and Agents use 36 px navigation rows with 18 px icons and a purple selected
 indicator. About RunBay opens the existing About dialog. A persistent footer
 explains automatic saving.
 
@@ -605,10 +614,13 @@ Groups by category:
 
 - Appearance: Interface (application and console themes), Floating window (icon size and
   Compact/Icon always-on-top), Taskbar (Full/Compact), Output (line limit).
-- In **Startup & data**, the Load with Windows and Use another data folder
-  switches share a trailing edge at regular widths and a leading edge when stacked.
-  Choose folder sits beneath the switch in the Data section with the folder
-  hint. Its availability follows the custom folder switch and launch override.
+- Startup & data: Load with Windows is global. Load last profile is the initial
+  startup mode. Set default profile designates a local registration by ID.
+  The name Default is independent of startup designation. Data folders are
+  managed in Profiles.
+- Profiles: select a profile and explicitly Set as active, search names,
+  descriptions, and folders, or use a row’s More menu. Rows show the active
+  and startup-default roles, the data path, and any availability error.
 - In **Action defaults**, a tonal terminal icon marks the heading. Three rounded,
   outlined panels hold Running, History retention, and Single-use runs kept
   per app. Running and single-use retention place their controls on the trailing
@@ -661,7 +673,7 @@ in sync with this button.
 | Setting | Default |
 | --- | --- |
 | Theme | Follow Windows (Light / Dark / Follow Windows) |
-| Console theme | Follow UI (Light / Dark / Follow UI); saved as `consoleTheme` in `settings.json` |
+| Console theme | Follow UI (Light / Dark / Follow UI); saved globally as `consoleTheme` |
 | Load with Windows | Off |
 | Floating icon size | Medium |
 | Always on top (Compact / Icon) | Off / On |
@@ -672,7 +684,7 @@ in sync with this button.
 | Default `whenRunning` for new actions | Ask |
 | Auto update | On |
 | MCP access (Off / Ask first / Unrestricted) | Ask first |
-| Use another data folder | Off (`data/` next to the executable) |
+| Profile at startup | Load last profile |
 
 The taskbar icon switches in Appearance show or hide the taskbar button of the
 Full and Compact windows (the Icon mode window never has one). Changes apply
@@ -691,19 +703,43 @@ The Appearance category's Console theme selector stays in sync with the console
 theme buttons. MCP `update_settings` accepts `console_theme` (`follow`, `light`,
 or `dark`); `get_settings` returns the saved `consoleTheme` preference.
 
-**Use another data folder** is a checkbox in the **Data** section. Enabling it
-opens a folder picker if no folder has been selected before; cancelling leaves
-the saved choice unchanged. **Choose folder** is available while the checkbox
-is on. Turning the checkbox off selects the default folder again and remembers
-the custom path for later reuse.
+**Add profile** offers New folder, Existing folder, and Copy from profile.
+Give the profile a unique local name, an optional description, and a folder.
+New explicitly initializes empty RunBay data. Existing requires recognizable
+RunBay data. Add and Copy register the destination without activating it.
+Copy selects profile settings, apps, actions, scripts, groups, and icons by
+default. History is optional. Actions require apps, scripts require actions,
+and history requires apps. App icons require apps and action icons require
+actions. Omitted groups clear copied group references. Omitted scripts or
+icons clear their references. Copies preserve working-directory and
+environment values and use only selected RunBay files. The source must have no
+active runs. Use a destination without existing RunBay data. Publication
+preserves unrelated contents and registers only after the files are ready.
 
-The choice is saved immediately to the location pointer in the default data
-folder (§4), and takes effect after a restart. Settings shows the folder in use
-and, when a different folder is pending, the restart requirement and a reminder
-that existing data is not moved. RunBay does not move or copy old data or restart
-automatically. When launched with `--data-dir`, both controls are disabled and
-Settings shows the command-line folder instead. Follow-up ideas for migration,
-restart, and Git ignore rules are tracked in [data-location](ideas/data-location.md).
+**Edit profile** changes name, description, or Data folder, with Choose folder
+to locate an existing dataset. Repointing preserves the registration ID and
+leaves the former folder in place. Editing the active folder uses the same
+transition as switching. On startup or reload errors, recovery shows the
+unavailable selection and registered alternatives, with Locate folder and Add
+profile. RunBay does not silently recreate or activate another folder.
+
+**Switch and reload** preflight the destination and resolve dirty app drafts
+with Save, Discard, or Cancel. Save detects external changes to the edited app
+and its files. If runs are active, Stop all and switch or Stop all and reload
+waits for managed processes off the UI thread. Cancel and stop failure retain
+the current context. Successful transitions reload definitions, groups, action
+defaults, view state, scripts, icons, and history. Output, searches, pending
+app confirmations, and Undo belong to the previous context and are cleared.
+Use Reload profile after an external Git change. RunBay does not watch folders
+or run Git commands.
+
+**Remove profile** unregisters an inactive profile. At least one profile must
+remain. Replace a designated startup default or select Load last before
+removing it. The optional, initially off, Delete profile folder and all
+contents permanently deletes the exact confirmed folder, including Git
+metadata and other files, and preserves its parent. There is no Undo. A
+failed or partial deletion retains an identifiable registration for recovery.
+Unregister-only is available for a missing folder.
 
 **Load with Windows** writes a `RunBay` value under
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` holding the executable path
@@ -726,16 +762,14 @@ Only one instance per user. Starting RunBay again focuses the window of the
 running instance and exits. The instance is found through its named pipe, which
 also serves the MCP bridge (§15.1).
 
-Without `--data-dir`, the GUI and MCP bridge use the folder selected in Settings
-(§8), falling back to the default folder when no custom location is configured.
-This choice keeps the normal per-user pipe name; it does not create a separate
-instance.
+Standard launches keep the normal per-user pipe across profile changes. The GUI
+selects its startup profile from the Registry. The bridge uses its stable
+discovery cache and the same pipe regardless of the selected folder.
 
-Development option: `--data-dir <path>` overrides the saved location for that
-launch. The data location controls in Settings are locked, so a test instance
-cannot change the normal instance's saved location. Such an instance gets its
-own pipe name (`RunBay-<user SID>-<hash of the folder>`), so a test instance and
-the bridge started with the same option never talk to the user's real instance.
+`--data-dir <path>` creates an isolated instance with its own pipe, settings,
+and runtime files. The selected folder is the single fixed profile. Inventory,
+startup-profile selection, repointing, and removal are locked. Reload is
+available. The override is preserved when RunBay restarts after an update.
 
 ## 11. Non-functional targets
 
@@ -745,7 +779,7 @@ the bridge started with the same option never talk to the user's real instance.
 | Idle memory (Icon/Compact mode) | < 30 MB working set |
 | Memory in Full with 10,000 output lines | < 60 MB |
 | Idle CPU | ~0%: no redraw or polling while there is no output |
-| Distribution | A single executable, no installer or extra runtime; the selected data folder (default `data/` next to the executable) is created automatically |
+| Distribution | A single executable, no installer or extra runtime; a fresh installation initializes `data/` next to the executable |
 | Data writes | Atomic; a corrupted data file does not stop the application (that app is marked as errored) |
 
 Process output is batched to the UI (e.g. every 50 ms) so heavy output does not
@@ -831,17 +865,20 @@ One application crate (`runbay`) with these modules:
 
 | Module | Responsibility |
 | --- | --- |
-| `data` | Read/write `meta/`, `apps/`, history index, atomic writes, retention |
+| `data` | Profile inventory, migration, data transactions, app storage, history, and retention |
 | `runner` | Spawn PowerShell, Job Object, pipe reading, run status, `whenRunning` rules |
 | `ansi` | Parse SGR into colored segments |
 | `ui` | Slint components (`.slint`) per mode, theme tokens, model bindings |
-| `platform` | Tray, autostart registry, single instance, Windows theme detection, monitor positions |
+| `platform` | Profiles Registry adapter, tray, autostart, Windows theme detection, and monitor positions |
 | `update` | Release lookup, download, checksum verification, executable swap |
 | `ipc` | Named pipe server in the GUI instance and the versioned internal protocol |
 | `mcp` | `--mcp` bridge: MCP over stdio, tool schemas, mapping to `ipc`; confirmation, agent markers, and undo live in the GUI side |
 
-The runner works on its own thread; the UI only receives events through
-`slint::invoke_from_event_loop`.
+The profile service coordinates the GUI and IPC host. The host keeps its
+sessions and grants when the service replaces the active Store and RunManager.
+Captured IDs and generations qualify pending requests and UI callbacks. The
+runner works on its own threads and posts events through Slint’s event loop.
+Process-owned logs, discovery, and updates use the global runtime location.
 
 ## 14. Versioning, releases, and auto update
 
@@ -907,7 +944,7 @@ The runner works on its own thread; the UI only receives events through
   `GET /repos/MatrixCode-ID/RunBay/releases` (the `latest` endpoint skips
   pre-releases, so it is not used), ignores drafts, parses the tag versions, and
   picks the highest one by SemVer precedence. It sends `If-None-Match` with the
-  last `ETag` (stored in `data/meta/update.json`) to stay well inside the
+  last `ETag` (stored in `%LOCALAPPDATA%/RunBay/meta/update.json`) to stay well inside the
   unauthenticated rate limit.
 - A failed check (offline, API error, rate limit) is silent apart from a log
   entry; a manual check shows the error.
@@ -917,7 +954,7 @@ The runner works on its own thread; the UI only receives events through
 ### 14.4 Download and install
 
 1. When a newer version is found, `RunBay.exe` and `SHA256SUMS` are downloaded
-   in the background to `data/meta/update/`.
+   in the background to `%LOCALAPPDATA%/RunBay/meta/update/`.
 2. The checksum of the downloaded executable must match `SHA256SUMS`; on a
    mismatch the download is discarded and reported.
 3. RunBay shows an **Update ready** badge (next to the version in Full and
@@ -985,13 +1022,14 @@ RunBay (GUI, single instance)  ← runs actions, stores data, updates the UI
   Framing is frozen: one hello followed by MCP JSON lines in both directions.
   Stream versions >= 2 and unknown hello fields are accepted. Protocol 1 session/call
   connections remain supported for bridges running from older executables.
-- The GUI atomically refreshes `meta/mcp-cache.json` on startup when discovery
+- The GUI atomically refreshes `%LOCALAPPDATA%/RunBay/meta/mcp-cache.json` on startup when discovery
   changes. It contains `serverInfo`, `instructions`, `capabilities`, and `tools`.
   The bridge answers supported initialization and tools/list from that cache
   without starting the GUI. The first other request connects, replays any cached
   initialization and initialized messages, and forwards the request. With no
   usable cache, initialization connects immediately. The bridge never builds its
-  own tool catalog.
+  own tool catalog. Explicit-folder instances cache in their own folder. The
+  bridge can read a legacy cache when the global cache is missing.
 - If a bound pipe is busy during startup, the bridge waits for it within the
   same 10-second deadline used for launching the host and replaying initialization.
 - The stream is the agent session. The GUI initializes a two-worker Tokio runtime
@@ -1025,13 +1063,13 @@ RunBay (GUI, single instance)  ← runs actions, stores data, updates the UI
 
 ### 15.2 Access setting
 
-A setting **MCP access** in the GUI decides what agents may do:
+The global **MCP access** setting in the GUI decides what agents may do:
 
 | Value | Behavior |
 | --- | --- |
 | **Off** | Every tool call fails with "MCP access is turned off in RunBay". |
 | **Ask first** (default) | Read-only tools run directly. Every tool that runs, stops, or changes something shows a confirmation dialog in RunBay. |
-| **Unrestricted** | All tools run without confirmation. |
+| **Unrestricted** | Tools run without confirmation except app and profile removal. |
 
 The Settings selector explains the selected access level:
 
@@ -1049,6 +1087,31 @@ answer within 2 minutes the call is denied. The tool result tells the agent when
 a call was denied.
 
 ### 15.3 Tools
+
+Profile-scoped app, action, icon, history, output, run, and settings tools accept
+optional `profile_id`. Omission captures the active profile when the request is
+accepted. Explicit IDs can read and edit inactive folders. `run_action` and
+`run_once` require explicit activation before running in another profile.
+Run lookup and waits retain the original profile context. `get_settings`
+returns effective preferences with the profile ID. `update_settings` saves each
+field to its global or profile owner. MCP access is editable only in the GUI.
+
+| Profile tool | Purpose |
+| --- | --- |
+| `list_profiles` | List the local inventory, availability, active and startup-default roles. |
+| `get_profile` | Read a registration, including its stable ID, name, description, path, and availability. |
+| `add_profile` | Register a folder with `mode: new` or `existing`. |
+| `copy_profile` | Select categories from `source_profile_id` and register a copy. |
+| `update_profile` | Edit a name, description, or folder. Omitted fields keep their values. |
+| `activate_profile` | Switch the GUI and runner to the specified profile. |
+| `reload_profile` | Reread the chosen profile, without activating an inactive target. |
+| `delete_profile` | Unregister an inactive profile. `delete_folder: true` requests whole-folder deletion. Always confirmed in the GUI. |
+| `set_profile_startup` | Choose `mode: last` or `mode: default` with `profile_id`. |
+
+Activation, reload, and active-folder repoint require `stop_running: true`
+when runs must stop. The global confirmation policy still applies. Without
+that argument, the request reports the active runs and leaves them running.
+Switching preserves connected clients and their existing grants.
 
 Read-only (never need confirmation):
 

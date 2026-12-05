@@ -481,7 +481,7 @@ impl DataLocation {
     }
 }
 
-/// RunBay settings, stored in `meta/settings.json`.
+/// Effective settings used by UI, actions, and MCP.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -544,6 +544,108 @@ impl Settings {
             ActionKind::Run => self.default_retention.run,
             ActionKind::BuildRun => self.default_retention.build_run,
             ActionKind::Custom => self.default_retention.custom,
+        }
+    }
+}
+
+/// Machine-local application preferences shared by all profiles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GlobalSettings {
+    /// Theme preference.
+    pub theme: ThemePref,
+    /// Theme used by every console output view.
+    pub console_theme: ConsoleThemePref,
+    /// Load with Windows.
+    pub autostart: bool,
+    /// Floating icon size.
+    pub icon_size: IconSize,
+    /// Always on top in Compact mode.
+    pub always_on_top_compact: bool,
+    /// Always on top in Icon mode.
+    pub always_on_top_icon: bool,
+    /// Taskbar button for the Full window; the tray icon stays available when hidden.
+    pub taskbar_full: bool,
+    /// Taskbar button for the Compact window.
+    pub taskbar_compact: bool,
+    /// On-screen output line limit per run.
+    pub output_line_limit: u32,
+    /// Automatic update checks and downloads.
+    pub auto_update: bool,
+    /// MCP access level.
+    pub mcp_access: McpAccess,
+}
+
+impl From<&Settings> for GlobalSettings {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            theme: settings.theme,
+            console_theme: settings.console_theme,
+            autostart: settings.autostart,
+            icon_size: settings.icon_size,
+            always_on_top_compact: settings.always_on_top_compact,
+            always_on_top_icon: settings.always_on_top_icon,
+            taskbar_full: settings.taskbar_full,
+            taskbar_compact: settings.taskbar_compact,
+            output_line_limit: settings.output_line_limit,
+            auto_update: settings.auto_update,
+            mcp_access: settings.mcp_access,
+        }
+    }
+}
+
+impl Default for GlobalSettings {
+    fn default() -> Self {
+        Self::from(&Settings::default())
+    }
+}
+
+/// Portable action defaults, also readable from legacy combined settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProfileSettings {
+    /// Finished single-use runs kept in each app's independent history pool.
+    pub single_use_history: u32,
+    /// Retention for new actions.
+    pub default_retention: DefaultRetention,
+    /// `whenRunning` for new actions.
+    pub default_when_running: WhenRunning,
+}
+
+impl From<&Settings> for ProfileSettings {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            single_use_history: settings.single_use_history,
+            default_retention: settings.default_retention,
+            default_when_running: settings.default_when_running,
+        }
+    }
+}
+
+impl Default for ProfileSettings {
+    fn default() -> Self {
+        Self::from(&Settings::default())
+    }
+}
+
+impl Settings {
+    /// Combines machine-local preferences with a profile's portable defaults.
+    pub fn effective(global: &GlobalSettings, profile: &ProfileSettings) -> Self {
+        Self {
+            single_use_history: profile.single_use_history,
+            theme: global.theme,
+            console_theme: global.console_theme,
+            autostart: global.autostart,
+            icon_size: global.icon_size,
+            always_on_top_compact: global.always_on_top_compact,
+            always_on_top_icon: global.always_on_top_icon,
+            taskbar_full: global.taskbar_full,
+            taskbar_compact: global.taskbar_compact,
+            output_line_limit: global.output_line_limit,
+            default_retention: profile.default_retention,
+            default_when_running: profile.default_when_running,
+            auto_update: global.auto_update,
+            mcp_access: global.mcp_access,
         }
     }
 }

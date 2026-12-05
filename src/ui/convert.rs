@@ -274,6 +274,20 @@ pub fn record_row(record: &RunRecord, action_name: &str, displayed: Option<&str>
     }
 }
 
+/// Loads user-owned images from their current bytes, bypassing Slint's path cache.
+pub(super) fn load_image(path: &std::path::Path) -> Option<slint::Image> {
+    let bytes = std::fs::read(path).ok()?;
+    let format = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)?
+        .to_ascii_lowercase();
+    if format == "svg" {
+        slint::Image::load_from_svg_data(&bytes).ok()
+    } else {
+        slint::Image::load_from_data(&bytes, Some(&format)).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

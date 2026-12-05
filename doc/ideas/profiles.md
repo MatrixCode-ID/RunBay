@@ -253,9 +253,9 @@ Apply the approved Stop all and reload behavior when actions are active.
 
 ## Resulting plan
 
-[Add profiles with independent data folders and local registration](../../plan/unexecuted/profiles.md).
+[Add profiles with independent data folders and local registration](../../plan/executed/profiles.md).
 
 ## Open questions
 
 None blocking. The completed interview and implementation plan resolve the
-product decisions; execution has not been requested.
+product decisions. The implementation and verification are recorded in the linked plan.

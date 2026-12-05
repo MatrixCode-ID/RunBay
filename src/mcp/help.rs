@@ -6,6 +6,21 @@ use serde_json::{Value, json};
 
 const TOPICS: &[(&str, &str, &[&str])] = &[
     (
+        "profiles",
+        "Profile IDs are machine-local. App, action, history, output, run, and settings tools accept profile_id. Omission captures the active profile when the request is accepted. Read and edit inactive profiles, and explicitly activate them before starting actions. Activation and active reload require stop_running=true to stop existing runs. The access policy and agent grants are global. Profile removal always needs GUI approval.",
+        &[
+            "list_profiles",
+            "get_profile",
+            "add_profile",
+            "copy_profile",
+            "update_profile",
+            "activate_profile",
+            "reload_profile",
+            "delete_profile",
+            "set_profile_startup",
+        ],
+    ),
+    (
         "apps",
         "Register apps with a working directory, then configure their PowerShell actions. Standard Build, Run, and Build + Run roles may be removed or restored. Build + Run requires both dependency scripts. create_app and update_app accept a multiline description. Omission preserves it on updates; blank text or null clears it. list_apps and get_app show configured descriptions.",
         &[
@@ -53,7 +68,7 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "agents",
-        "Settings > Agents offers Connect for Claude Code, Claude Desktop, and Codex. CLI registration is preferred where available; direct file edits make a backup and require restarting the client. Copy MCP setup remains available. Off rejects all tool calls; Ask first permits reads and asks before mutations; Unrestricted skips mutation confirmation. delete_app is always confirmed. Allow all lasts only until the session disconnects. Stream bridges reconnect across RunBay updates; retry interrupted calls.",
+        "Settings > Agents offers Connect for Claude Code, Claude Desktop, and Codex. CLI registration is preferred where available; direct file edits make a backup and require restarting the client. Copy MCP setup remains available. Off rejects all tool calls; Ask first permits reads and asks before mutations; Unrestricted skips mutation confirmation. delete_app and delete_profile are always confirmed. Allow all lasts only until the session disconnects. Stream bridges reconnect across RunBay updates; retry interrupted calls.",
         &["help", "list_apps"],
     ),
 ];
@@ -61,6 +76,14 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
 fn example(name: &str) -> Value {
     let args = match name {
         "help" => json!({"topic":"running"}),
+
+        "get_profile" | "activate_profile" | "delete_profile" => json!({"profile_id":"sandbox"}),
+        "add_profile" => json!({"name":"Sandbox","folder":"C:\\src\\sandbox","mode":"existing"}),
+        "copy_profile" => {
+            json!({"source_profile_id":"default","name":"Sandbox","folder":"C:\\src\\sandbox","categories":{"history":true}})
+        }
+        "update_profile" => json!({"profile_id":"sandbox","description":"Development apps"}),
+        "set_profile_startup" => json!({"mode":"default","profile_id":"sandbox"}),
         "get_app" | "delete_app" => json!({"app_id":"my-app"}),
         "run_action" => json!({"app_id":"my-app","action_id":"build","wait":true}),
         "run_once" => {

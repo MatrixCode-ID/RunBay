@@ -274,7 +274,8 @@ fn captions_render_in_both_themes_and_follow_layout_and_dpi() {
     full.set_page("settings".into());
     settings.set_line_limit("10000".into());
     render(&full_window, "settings-narrow-150-percent");
-    click(&full_window, 110.0, 345.0);
+    // About follows all six Settings categories, including Profiles.
+    click(&full_window, 110.0, 385.0);
     assert!(full.get_about_visible());
 
     full.set_about_visible(false);

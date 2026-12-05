@@ -84,8 +84,11 @@ available, use codex mcp list to check the registration.
 Verify the connection
 In RunBay, Settings > Agents > MCP access controls access. Ask first is the
 default; Off refuses tool calls. Keep the access level chosen by the user.
-After the client reloads, ask it to call RunBay's list_apps tool to verify the
-connection. An empty app list is a successful connection to a new installation.
+After the client reloads, call RunBay's list_profiles tool to verify the
+connection and discover local profile IDs. App and run tools use the active
+profile when profile_id is omitted. Supply profile_id to read or edit an
+inactive profile, and activate it explicitly before starting actions. Use
+help with the profiles topic for the profile tools and confirmation rules.
 
 References:
 https://modelcontextprotocol.io/docs/develop/connect-local-servers

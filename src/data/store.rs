@@ -1,6 +1,7 @@
 //! The data folder: settings, window state, groups, and registered apps.
 
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -48,14 +49,19 @@ pub struct Store {
 impl Store {
     /// Opens (and creates) the data folder at `root`.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
-        let store = Self {
-            root: root.into(),
-            app_mutations: Default::default(),
-        };
+        let store = Self::at(root.into());
         fs::create_dir_all(store.meta_dir())
             .with_context(|| format!("cannot create {}", store.meta_dir().display()))?;
         fs::create_dir_all(store.apps_dir())?;
         Ok(store)
+    }
+
+    /// Uses an existing location without creating any files.
+    pub(crate) fn at(root: PathBuf) -> Self {
+        Self {
+            root,
+            app_mutations: Default::default(),
+        }
     }
 
     /// Serializes app definition transactions shared by the editor, MCP, and the runner.
@@ -134,7 +140,7 @@ impl Store {
         write_json(&path, location)
     }
 
-    fn location_file(default_root: &Path) -> PathBuf {
+    pub(crate) fn location_file(default_root: &Path) -> PathBuf {
         default_root.join("meta").join("data-location.json")
     }
 
@@ -383,7 +389,15 @@ impl Store {
     /// Loads and validates one app.
     pub fn load_app(&self, id: &str) -> LoadedApp {
         let result = (|| -> Result<AppDef> {
-            let app: AppDef = read_json(&self.app_dir(id).join("app.json"))?;
+            let dir = self.app_dir(id);
+            if !is_slug(id)
+                || fs::symlink_metadata(&dir)?.file_attributes()
+                    & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
+                    != 0
+            {
+                bail!("invalid app folder {}", dir.display());
+            }
+            let app: AppDef = read_json(&dir.join("app.json"))?;
             if app.id != id {
                 bail!("app.json has id \"{}\" but its folder is \"{id}\"", app.id);
             }

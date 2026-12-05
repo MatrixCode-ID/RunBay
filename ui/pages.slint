@@ -1,9 +1,9 @@
 // Full-mode pages: the app editor, settings, the Action History flyout, and dialogs.
 
-import { TextEdit, ScrollView, ListView, AboutSlint } from "std-widgets.slint";
+import { TextEdit, ScrollView, ListView, AboutSlint, CheckBox } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { FilterChip, ConnectedButtonGroup, SettingsSection, SettingsRow, KeyboardRow, TextField, SymbolButton, StatusBadge, AgentChip, Avatar, DialogFrame, PillButton, ToggleSwitch, Dropdown, MenuSurface, MenuEntry, ActionTree, PanelSplitter, TonalIcon } from "components.slint";
-import { ActionTreeRow } from "types.slint";
+import { ActionTreeRow, ProfileBridge } from "types.slint";
 
 export struct EnvRow {
     key: string,
@@ -163,14 +163,9 @@ export global SettingsBridge {
     in-out property <bool> auto-update;
     in-out property <int> mcp-index;
     in-out property <string> update-status;
-    in-out property <bool> data-custom;
-    in-out property <string> data-hint;
-    in-out property <bool> data-locked;
     callback changed();
     callback close();
     callback check-updates();
-    callback data-custom-toggled();
-    callback choose-data-folder();
     callback copy-mcp-setup();
 }
 
@@ -1028,6 +1023,190 @@ component RetentionDefaultRow inherits SettingsRow {
     }
 }
 
+component CopyOption inherits VerticalLayout {
+    in property <string> label;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    CheckBox {
+        text: root.label;
+        checked <=> root.checked;
+        enabled: root.enabled;
+    }
+}
+
+component ProfileSettingsPanel inherits VerticalLayout {
+    spacing: 12px;
+    if ProfileBridge.error != "": SettingsSection {
+        title: "Profile recovery";
+        Text {
+            text: ProfileBridge.error;
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+        if ProfileBridge.can-restore: PillButton {
+            text: "Restore configuration backup";
+            clicked => { ProfileBridge.restore(); }
+        }
+    }
+    if ProfileBridge.fixed: Text {
+        text: "This profile is fixed by --data-dir.";
+        color: Theme.on-surface-variant;
+        wrap: word-wrap;
+    }
+    if ProfileBridge.form == "": VerticalLayout {
+        spacing: 12px;
+        SettingsRow {
+            label: "Active profile";
+            hint: ProfileBridge.opened ? ProfileBridge.active-name : "Choose an available profile";
+            HorizontalLayout {
+                spacing: 8px;
+                Dropdown {
+                    accessible-label: "Select a profile";
+                    model: ProfileBridge.names;
+                    current-index <=> ProfileBridge.selected-index;
+                    enabled: !ProfileBridge.fixed && !ProfileBridge.busy;
+                }
+                PillButton {
+                    text: "Set as active";
+                    style: "tonal";
+                    enabled: !ProfileBridge.fixed && !ProfileBridge.busy &&
+                        ProfileBridge.selected-index != ProfileBridge.active-index;
+                    clicked => { ProfileBridge.activate(ProfileBridge.selected-index); }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            TextField {
+                text <=> ProfileBridge.query;
+                placeholder-text: "Search profiles";
+                label: "Search profiles";
+                show-leading-icon: true;
+                leading-icon: Icons.search;
+                edited(query) => { ProfileBridge.search(query); }
+            }
+            PillButton {
+                text: "Add profile";
+                style: "filled";
+                enabled: !ProfileBridge.fixed && !ProfileBridge.busy;
+                clicked => { ProfileBridge.add(); }
+            }
+        }
+        for profile in ProfileBridge.rows: SettingsRow {
+            label: profile.name + (profile.active ? " · Active" : "") + (profile.startup-default ? " · Startup default" : "");
+            hint: (profile.description == "" ? "" : profile.description + "\n") + profile.folder +
+                (profile.error == "" ? "" : "\n" + profile.error);
+            Dropdown {
+                accessible-label: "More for " + profile.name;
+                model: profile.operations;
+                width: 64px;
+                show-value: false;
+                show-chevron: false;
+                show-leading-icon: true;
+                leading-icon: Icons.more-vert;
+                commit-selection: false;
+                action-start: 0;
+                current-index: -1;
+                enabled: !ProfileBridge.busy && profile.operations.length > 0;
+                selected(operation) => { ProfileBridge.row-action(profile.id, operation); }
+            }
+        }
+    }
+    if ProfileBridge.form != "": SettingsSection {
+        title: ProfileBridge.form == "edit" ? "Edit profile" : "Add profile";
+        if ProfileBridge.form-context != "": Text {
+            text: ProfileBridge.form-context;
+            color: Theme.on-surface-variant;
+            wrap: word-wrap;
+        }
+        if ProfileBridge.form == "add": SettingsRow {
+            label: "Start with";
+            Dropdown {
+                accessible-label: "Profile initialization";
+                model: ["New folder", "Existing folder", "Copy from profile"];
+                current-index <=> ProfileBridge.form-kind;
+            }
+        }
+        SettingsRow {
+            label: "Name";
+            TextField { label: "Profile name"; text <=> ProfileBridge.form-name; }
+        }
+        SettingsRow {
+            label: "Description";
+            TextField { label: "Profile description"; placeholder-text: "Optional"; text <=> ProfileBridge.form-description; }
+        }
+        SettingsRow {
+            label: "Data folder";
+            HorizontalLayout {
+                spacing: 8px;
+                TextField {
+                    label: "Data folder";
+                    placeholder-text: "C:\\src\\my-profile";
+                    text <=> ProfileBridge.form-folder;
+                }
+                PillButton {
+                    text: "Choose folder";
+                    clicked => { ProfileBridge.choose-folder(); }
+                }
+            }
+        }
+        if ProfileBridge.form == "add" && ProfileBridge.form-kind == 2: VerticalLayout {
+            spacing: 4px;
+            SettingsRow {
+                label: "Source profile";
+                hint: ProfileBridge.source-index >= 0 && ProfileBridge.source-index < ProfileBridge.folders.length
+                    ? ProfileBridge.folders[ProfileBridge.source-index] : "";
+                Dropdown {
+                    accessible-label: "Source profile";
+                    model: ProfileBridge.names;
+                    option-details: ProfileBridge.menu-details;
+                    current-index <=> ProfileBridge.source-index;
+                }
+            }
+            Text {
+                text: "Actions require apps. Scripts require actions. History and icons require apps. Action icons also require action definitions.";
+                wrap: word-wrap;
+                color: Theme.on-surface-variant;
+            }
+            CopyOption { label: "Profile settings"; checked <=> ProfileBridge.copy-settings; }
+            CopyOption { label: "App definitions"; checked <=> ProfileBridge.copy-apps; }
+            CopyOption { label: "Action definitions"; checked: ProfileBridge.copy-apps && ProfileBridge.copy-actions; enabled: ProfileBridge.copy-apps;
+                changed checked => { if self.enabled { ProfileBridge.copy-actions = self.checked; } }
+            }
+            CopyOption { label: "Scripts"; checked: ProfileBridge.copy-apps && ProfileBridge.copy-actions && ProfileBridge.copy-scripts; enabled: ProfileBridge.copy-apps && ProfileBridge.copy-actions;
+                changed checked => { if self.enabled { ProfileBridge.copy-scripts = self.checked; } }
+            }
+            CopyOption { label: "Groups"; checked <=> ProfileBridge.copy-groups; }
+            CopyOption { label: "Icons"; checked: ProfileBridge.copy-apps && ProfileBridge.copy-icons; enabled: ProfileBridge.copy-apps;
+                changed checked => { if self.enabled { ProfileBridge.copy-icons = self.checked; } }
+            }
+            CopyOption { label: "History"; checked: ProfileBridge.copy-apps && ProfileBridge.copy-history; enabled: ProfileBridge.copy-apps;
+                changed checked => { if self.enabled { ProfileBridge.copy-history = self.checked; } }
+            }
+        }
+        if ProfileBridge.form-error != "": Text {
+            text: ProfileBridge.form-error;
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            PillButton {
+                text: "Cancel";
+                enabled: !ProfileBridge.busy;
+                clicked => { ProfileBridge.cancel-form(); }
+            }
+            PillButton {
+                text: ProfileBridge.form == "edit" ? "Save profile" : ProfileBridge.form-kind == 2 ? "Copy profile" : "Add profile";
+                style: "filled";
+                enabled: !ProfileBridge.busy;
+                clicked => { ProfileBridge.save-form(); }
+            }
+        }
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     in-out property <int> theme-index <=> SettingsBridge.theme-index;
     in-out property <int> console-theme-index <=> SettingsBridge.console-theme-index;
@@ -1050,9 +1229,6 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> auto-update <=> SettingsBridge.auto-update;
     in-out property <int> mcp-index <=> SettingsBridge.mcp-index;
     in-out property <string> update-status <=> SettingsBridge.update-status;
-    in-out property <bool> data-custom <=> SettingsBridge.data-custom;
-    in-out property <string> data-hint <=> SettingsBridge.data-hint;
-    in-out property <bool> data-locked <=> SettingsBridge.data-locked;
     callback changed();
     changed() => {
         SettingsBridge.changed();
@@ -1064,14 +1240,6 @@ export component SettingsPage inherits Rectangle {
     callback check-updates();
     check-updates() => {
         SettingsBridge.check-updates();
-    }
-    callback data-custom-toggled();
-    data-custom-toggled() => {
-        SettingsBridge.data-custom-toggled();
-    }
-    callback choose-data-folder();
-    choose-data-folder() => {
-        SettingsBridge.choose-data-folder();
     }
     callback show-about();
     function reveal-control(y: length, height: length) {
@@ -1085,18 +1253,19 @@ export component SettingsPage inherits Rectangle {
                 settings-scroll.content-y + settings-scroll.visible-height - inset - bottom);
         }
     }
-    property <int> category: 0;
+    in-out property <int> category <=> ProfileBridge.category;
     changed category => {
         settings-scroll.content-y = 0px;
-        if category == 4 { SettingsBridge.detect-clients(); }
+        if category == 5 { SettingsBridge.detect-clients(); }
     }
     property <int> nav-focus: -1;
-    property <[string]> categories: ["Appearance", "Startup & data", "Action defaults", "Updates", "Agents"];
-    property <[image]> category-icons: [Icons.compact, Icons.folder, Icons.terminal, Icons.download, Icons.agent];
+    property <[string]> categories: ["Appearance", "Startup & data", "Action defaults", "Profiles", "Updates", "Agents"];
+    property <[image]> category-icons: [Icons.compact, Icons.folder, Icons.terminal, Icons.layers, Icons.download, Icons.agent];
     property <[string]> descriptions: [
         "Customize how RunBay looks and behaves.",
         "Choose when RunBay starts and where it keeps your apps and history.",
         "Defaults for newly created actions. Edit existing actions in the app editor.",
+        "Register, open, and manage independent data folders.",
         "Manage automatic updates and check for a new version.",
         "Connect coding agents and choose what they can do in RunBay."
     ];
@@ -1369,33 +1538,45 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
                                 SettingsSection {
-                                    title: "Data";
+                                    title: "Profiles at startup";
                                     SettingsRow {
-                                        label: "Use another data folder";
-                                        hint: data-hint;
-                                        ToggleSwitch {
-                                            focused(y, height) => { root.reveal-control(y, height); }
-                                            accessible-label: "Use another data folder";
-                                            checked <=> data-custom;
-                                            enabled: !data-locked;
-                                            toggled => {
-                                                root.data-custom-toggled();
-                                            }
+                                        label: "Startup profile";
+                                        Dropdown {
+                                            accessible-label: "Startup profile mode";
+                                            model: ["Load last profile", "Set default profile"];
+                                            current-index: ProfileBridge.startup-mode;
+                                            commit-selection: false;
+                                            enabled: !ProfileBridge.fixed && !ProfileBridge.busy;
+                                            selected-index(index) => { ProfileBridge.startup(index, ProfileBridge.startup-index); }
                                         }
                                     }
-                                    HorizontalLayout {
-                                        alignment: self.width < 400px ? LayoutAlignment.start : LayoutAlignment.end;
+                                    if ProfileBridge.startup-mode == 1: SettingsRow {
+                                        label: "Default profile";
+                                        Dropdown {
+                                            accessible-label: "Designated startup profile";
+                                            model: ProfileBridge.names;
+                                            current-index: ProfileBridge.startup-index;
+                                            commit-selection: false;
+                                            enabled: !ProfileBridge.fixed && !ProfileBridge.busy;
+                                            selected-index(index) => { ProfileBridge.startup(1, index); }
+                                        }
+                                    }
+                                    SettingsRow {
+                                        label: "Data folders";
+                                        hint: "Choose where each profile keeps apps and history in Profiles.";
                                         PillButton {
-                                            focused(y, height) => { root.reveal-control(y, height); }
-                                            text: "Choose folder";
-                                            style: "tonal";
-                                            enabled: data-custom && !data-locked;
-                                            clicked => { root.choose-data-folder(); }
+                                            text: "Profiles";
+                                            clicked => { root.category = 3; }
                                         }
                                     }
                                 }
                             }
-                            if root.category == 2: VerticalLayout {
+                            if root.category == 2 && !ProfileBridge.opened: Text {
+                                text: "Open a profile to edit its action defaults.";
+                                color: Theme.on-surface-variant;
+                                wrap: word-wrap;
+                            }
+                            if root.category == 2 && ProfileBridge.opened: VerticalLayout {
                                 spacing: 12px;
                                 alignment: start;
                                 ActionDefaultsPanel {
@@ -1505,7 +1686,8 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
                             }
-                            if root.category == 3: VerticalLayout {
+                            if root.category == 3: ProfileSettingsPanel { }
+                            if root.category == 4: VerticalLayout {
                                 spacing: 20px;
                                 alignment: start;
                                 SettingsSection {
@@ -1538,7 +1720,7 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
                             }
-                            if root.category == 4: VerticalLayout {
+                            if root.category == 5: VerticalLayout {
                                 spacing: 20px;
                                 alignment: start;
                                 SettingsSection {
@@ -1872,6 +2054,54 @@ export component AboutDialog inherits DialogFrame {
             text: "Close";
             style: "filled";
             clicked => { root.dismissed(); }
+        }
+    }
+}
+
+export component ProfileDialog inherits DialogFrame {
+    title: ProfileBridge.dialog == "draft" ? "Save changes to this app?"
+        : ProfileBridge.dialog == "remove" ? "Remove profile?" : "Active runs";
+    dialog-width: 540px;
+    dismissed => { ProfileBridge.answer("cancel"); }
+    Text {
+        text: ProfileBridge.dialog-message;
+        color: Theme.on-surface;
+        wrap: word-wrap;
+    }
+    if ProfileBridge.dialog == "remove": VerticalLayout {
+        spacing: 4px;
+        CheckBox {
+            text: "Delete profile folder and all contents";
+            checked <=> ProfileBridge.delete-folder;
+            toggled => { ProfileBridge.delete-choice(self.checked); }
+        }
+        Text {
+            text: "Includes .git and every other file in the folder. This is permanent and cannot be undone.";
+            color: Theme.on-surface-variant;
+            wrap: word-wrap;
+        }
+        if ProfileBridge.form-error != "": Text {
+            text: ProfileBridge.form-error;
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        PillButton {
+            text: "Cancel";
+            clicked => { ProfileBridge.answer("cancel"); }
+        }
+        if ProfileBridge.dialog == "draft": PillButton {
+            text: "Discard";
+            style: "tonal";
+            clicked => { ProfileBridge.answer("discard"); }
+        }
+        PillButton {
+            text: ProfileBridge.dialog-action;
+            style: ProfileBridge.dialog == "remove" || ProfileBridge.dialog == "stop" ? "danger" : "filled";
+            clicked => { ProfileBridge.answer("confirm"); }
         }
     }
 }

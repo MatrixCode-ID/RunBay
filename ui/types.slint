@@ -155,3 +155,68 @@ export global AppDrag {
         if from != "" && to != "" && from != to { reordered(from, to, insert-after); }
     }
 }
+
+/// Local profile entry displayed by Settings.
+export struct ProfileRow {
+    id: string,
+    name: string,
+    description: string,
+    folder: string,
+    available: bool,
+    active: bool,
+    startup-default: bool,
+    error: string,
+    operations: [string],
+}
+
+/// The profile selector and management state for each window.
+export global ProfileBridge {
+    in property <[ProfileRow]> rows;
+    in property <[string]> names;
+    in property <[string]> folders;
+    in property <[string]> menu-labels;
+    in property <[string]> menu-details;
+    in property <int> active-index: -1;
+    in property <string> active-name: "Profiles";
+    in property <bool> fixed;
+    in property <bool> busy;
+    in property <bool> opened: true;
+    in property <string> error;
+    in property <bool> can-restore;
+    in-out property <int> category;
+    in-out property <int> selected-index;
+    in-out property <int> startup-mode;
+    in-out property <int> startup-index;
+    in-out property <string> query;
+    in property <string> form;
+    in property <string> form-context;
+    in property <string> form-error;
+    in-out property <int> form-kind;
+    in-out property <int> source-index;
+    in-out property <string> form-name;
+    in-out property <string> form-description;
+    in-out property <string> form-folder;
+    in-out property <bool> copy-settings: true;
+    in-out property <bool> copy-apps: true;
+    in-out property <bool> copy-actions: true;
+    in-out property <bool> copy-scripts: true;
+    in-out property <bool> copy-groups: true;
+    in-out property <bool> copy-icons: true;
+    in-out property <bool> copy-history;
+    in property <string> dialog;
+    in property <string> dialog-message;
+    in property <string> dialog-action;
+    in-out property <bool> delete-folder;
+    callback menu(int);
+    callback activate(int);
+    callback search(string);
+    callback row-action(string, string);
+    callback add();
+    callback choose-folder();
+    callback save-form();
+    callback cancel-form();
+    callback startup(int, int);
+    callback answer(string);
+    callback delete-choice(bool);
+    callback restore();
+}

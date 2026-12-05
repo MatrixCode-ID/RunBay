@@ -5,11 +5,14 @@
 
 ## Context
 
-Settings can select a custom data folder, including one inside a Git repository.
-The choice takes effect after restarting RunBay. Existing data stays where it is;
-the current feature does not migrate data or restart automatically. The location
-pointer stays in the default data folder next to the executable. See the
-[specification](../specification.md#4-data-folder-layout) for the current behavior.
+Before profiles, Settings could select a custom data folder, including a Git
+checkout. The choice took effect after restarting RunBay, and the location
+pointer was kept beside the executable.
+
+Profiles now handle folder registration, selective copying, and switching
+without restarting. See the [Profiles idea](profiles.md) and the
+[current specification](../specification.md#4-data-folder-layout). The
+older discussion and Git ignore proposal remain recorded below.
 
 ## Decisions so far
 

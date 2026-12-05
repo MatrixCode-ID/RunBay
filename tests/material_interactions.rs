@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use runbay::{
     ActionButton, ActionTreeBridge, ActionTreeRow, AppRow, CompactWindow, EditorBridge,
-    HistoryBridge, HistoryRow, HomeRow, IconPopup, MainWindow, MiniBridge, SettingsBridge, Theme,
+    HistoryBridge, HistoryRow, HomeRow, IconPopup, MainWindow, MiniBridge, ProfileBridge,
+    ProfileRow, SettingsBridge, Theme,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
@@ -752,7 +753,7 @@ fn home_navigator_scopes_wheel_and_find_shortcuts_offscreen() {
 }
 
 #[test]
-fn settings_defaults_and_data_render_in_both_themes_offscreen() {
+fn settings_defaults_and_profile_startup_render_in_both_themes_offscreen() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
     let full = MainWindow::new().unwrap();
@@ -765,14 +766,14 @@ fn settings_defaults_and_data_render_in_both_themes_offscreen() {
     settings.set_count_build("50".into());
     settings.set_count_custom("25".into());
     settings.set_single_use_history("50".into());
-    settings.set_data_hint(
-        "In use: C:/src/example/data. Restart RunBay to use the newly selected folder.".into(),
-    );
     settings.set_autostart(true);
-    settings.set_data_custom(true);
-    let clicks = Rc::new(Cell::new(0));
-    let chosen = clicks.clone();
-    settings.on_choose_data_folder(move || chosen.set(chosen.get() + 1));
+    let profiles = full.global::<ProfileBridge>();
+    profiles.set_names(ModelRc::new(VecModel::from(vec![
+        "Default".into(),
+        "Workspace".into(),
+    ])));
+    profiles.set_startup_mode(1);
+    profiles.set_startup_index(1);
     full.show().unwrap();
     for (theme, scheme) in [(1, "light"), (2, "dark")] {
         full.invoke_set_theme(theme);
@@ -801,43 +802,15 @@ fn settings_defaults_and_data_render_in_both_themes_offscreen() {
                 736,
                 &format!("settings-data-{scheme}-{size}"),
             );
-            let (startup, data, edge, chooser) = if width == 640 {
-                (245, 390, 226, (280.0, 426.0))
-            } else {
-                (189, 289, 950, (895.0, 333.0))
-            };
+            let (startup, edge) = if width == 640 { (245, 226) } else { (189, 950) };
             let primary = full.global::<Theme>().get_primary();
-            let switch_pixels = |y: usize| {
-                (220..width as usize)
-                    .filter(|x| {
-                        let pixel = pixels[y * width as usize + x];
-                        (pixel.r, pixel.g, pixel.b)
-                            == (primary.red(), primary.green(), primary.blue())
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let startup_track = switch_pixels(startup);
-            let data_track = switch_pixels(data);
-            assert!(startup_track.contains(&edge) && data_track.contains(&edge));
-            assert_eq!(startup_track, data_track, "the switch tracks share an edge");
-
-            let before = clicks.get();
-            click(&window, chooser.0, chooser.1);
-            assert_eq!(clicks.get(), before + 1);
-            settings.set_data_locked(true);
-            click(&window, chooser.0, chooser.1);
-            click(
-                &window,
-                if width == 640 { 241.0 } else { 933.0 },
-                data as f32,
+            let pixel = pixels[startup * width as usize + edge];
+            assert_eq!(
+                (pixel.r, pixel.g, pixel.b),
+                (primary.red(), primary.green(), primary.blue())
             );
-            assert_eq!(clicks.get(), before + 1, "locked chooser stays disabled");
-            assert!(settings.get_data_custom(), "locked switch stays unchanged");
-            settings.set_data_locked(false);
-            settings.set_data_custom(false);
-            click(&window, chooser.0, chooser.1);
-            assert_eq!(clicks.get(), before + 1, "chooser depends on the switch");
-            settings.set_data_custom(true);
+            assert_eq!(profiles.get_startup_mode(), 1);
+            assert_eq!(profiles.get_startup_index(), 1);
         }
     }
 
@@ -892,4 +865,151 @@ fn settings_defaults_and_data_render_in_both_themes_offscreen() {
         }),
         "the focused field is revealed above the footer"
     );
+}
+
+#[test]
+fn profiles_render_in_all_modes_with_keyboard_recovery_and_confirmation() {
+    use slint::platform::Key;
+
+    struct ProfileWindows(Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>);
+    impl Platform for ProfileWindows {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            self.0.borrow_mut().push(window.clone());
+            Ok(window)
+        }
+    }
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(ProfileWindows(windows.clone()))).unwrap();
+    let full = MainWindow::new().unwrap();
+    let compact = CompactWindow::new().unwrap();
+    let icon = IconPopup::new().unwrap();
+    full.show().unwrap();
+    compact.show().unwrap();
+    icon.show().unwrap();
+    let full_window = windows.borrow()[0].clone();
+    let compact_window = windows.borrow()[1].clone();
+    let icon_window = windows.borrow()[2].clone();
+    full_window.set_size(PhysicalSize::new(1100, 736));
+    compact_window.set_size(PhysicalSize::new(360, 580));
+    icon_window.set_size(PhysicalSize::new(320, 420));
+
+    let choices: Vec<slint::SharedString> = (0..12)
+        .map(|i| {
+            format!("Profile {i} with a long display name for a separate project checkout").into()
+        })
+        .collect();
+    let mut entries = choices.clone();
+    entries.extend([
+        "Reload profile".into(),
+        "Manage profiles…".into(),
+        "Add profile…".into(),
+    ]);
+    let mut details = vec![slint::SharedString::default(); entries.len()];
+    details[7] = "Startup default".into();
+    let clicked = Rc::new(Cell::new(-1));
+    for bridge in [
+        full.global::<ProfileBridge>(),
+        compact.global::<ProfileBridge>(),
+        icon.global::<ProfileBridge>(),
+    ] {
+        bridge.set_names(ModelRc::new(VecModel::from(choices.clone())));
+        bridge.set_menu_labels(ModelRc::new(VecModel::from(entries.clone())));
+        bridge.set_menu_details(ModelRc::new(VecModel::from(details.clone())));
+        bridge.set_active_index(7);
+        bridge.set_active_name(choices[7].clone());
+        let clicked = clicked.clone();
+        bridge.on_menu(move |index| clicked.set(index));
+    }
+    for (mode, scheme) in [(1, "light"), (2, "dark")] {
+        full.invoke_set_theme(mode);
+        compact.invoke_set_theme(mode);
+        icon.invoke_set_theme(mode);
+        capture(&full_window, 1100, 736, &format!("profiles-full-{scheme}"));
+        full.invoke_show_profile_menu();
+        assert!(full.get_profile_menu_open());
+        capture(
+            &full_window,
+            1100,
+            736,
+            &format!("profiles-full-menu-{scheme}"),
+        );
+        key(&full_window, Key::End);
+        key(&full_window, Key::Return);
+        assert_eq!(clicked.get(), 14);
+        assert!(!full.get_profile_menu_open());
+
+        capture(
+            &compact_window,
+            360,
+            580,
+            &format!("profiles-compact-{scheme}"),
+        );
+        compact.invoke_show_profile_menu();
+        assert!(compact.get_profile_menu_open());
+        capture(
+            &compact_window,
+            360,
+            580,
+            &format!("profiles-compact-menu-{scheme}"),
+        );
+        key(&compact_window, Key::Home);
+        key(&compact_window, Key::Return);
+        assert_eq!(clicked.get(), 0);
+
+        icon.set_view("menu".into());
+        icon_window.set_size(PhysicalSize::new(250, icon.get_popup_height() as u32));
+        capture(
+            &icon_window,
+            250,
+            icon.get_popup_height() as usize,
+            &format!("profiles-icon-context-{scheme}"),
+        );
+        let routed = Rc::new(Cell::new(false));
+        let action = routed.clone();
+        icon.on_menu_action(move |id| action.set(id == "profiles"));
+        click(&icon_window, 65.0, 103.0);
+        assert!(routed.get(), "context menu exposes Profiles");
+        icon.set_view("apps".into());
+        icon_window.set_size(PhysicalSize::new(320, 420));
+        capture(
+            &icon_window,
+            320,
+            420,
+            &format!("profiles-icon-apps-{scheme}"),
+        );
+        icon.invoke_show_profile_menu();
+        assert!(icon.get_profile_menu_open());
+        capture(
+            &icon_window,
+            320,
+            420,
+            &format!("profiles-icon-menu-{scheme}"),
+        );
+        key(&icon_window, Key::Escape);
+        assert!(!icon.get_profile_menu_open());
+    }
+
+    let bridge = full.global::<ProfileBridge>();
+    bridge.set_category(3);
+    bridge.set_opened(false);
+    bridge.set_error(
+        "Cannot open the selected profile. Locate its folder or select another profile.".into(),
+    );
+    bridge.set_rows(ModelRc::new(VecModel::from(vec![ProfileRow {
+        id: "work".into(),
+        name: "Work".into(),
+        description: "Example profile".into(),
+        folder: r"C:\src\work".into(),
+        error: "The folder is unavailable.".into(),
+        operations: ModelRc::new(VecModel::from(vec!["Locate folder".into()])),
+        ..ProfileRow::default()
+    }])));
+    full.set_page("settings".into());
+    capture(&full_window, 1100, 736, "profiles-recovery");
+    bridge.set_dialog("remove".into());
+    bridge.set_dialog_message("Example profile\nC:\\src\\work".into());
+    bridge.set_dialog_action("Unregister".into());
+    capture(&full_window, 1100, 736, "profiles-removal-confirmation");
+    assert!(!bridge.get_delete_folder());
 }
