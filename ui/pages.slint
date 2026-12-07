@@ -1114,6 +1114,7 @@ component ProfileSettingsPanel inherits VerticalLayout {
     }
     if ProfileBridge.form != "": SettingsSection {
         title: ProfileBridge.form == "edit" ? "Edit profile" : "Add profile";
+        spacing: 8px;
         if ProfileBridge.form-context != "": Text {
             text: ProfileBridge.form-context;
             color: Theme.on-surface-variant;
@@ -1127,27 +1128,24 @@ component ProfileSettingsPanel inherits VerticalLayout {
                 current-index <=> ProfileBridge.form-kind;
             }
         }
-        SettingsRow {
+        EditorField {
             label: "Name";
             TextField { label: "Profile name"; text <=> ProfileBridge.form-name; }
         }
-        SettingsRow {
-            label: "Description";
-            TextField { label: "Profile description"; placeholder-text: "Optional"; text <=> ProfileBridge.form-description; }
+        EditorField {
+            label: "Description (optional)";
+            DescriptionField { text <=> ProfileBridge.form-description; }
         }
-        SettingsRow {
+        EditorField {
             label: "Data folder";
-            HorizontalLayout {
-                spacing: 8px;
-                TextField {
-                    label: "Data folder";
-                    placeholder-text: "C:\\src\\my-profile";
-                    text <=> ProfileBridge.form-folder;
-                }
-                PillButton {
-                    text: "Choose folder";
-                    clicked => { ProfileBridge.choose-folder(); }
-                }
+            TextField {
+                label: "Data folder";
+                placeholder-text: "C:\\src\\my-profile";
+                text <=> ProfileBridge.form-folder;
+            }
+            PillButton {
+                text: "Choose folder";
+                clicked => { ProfileBridge.choose-folder(); }
             }
         }
         if ProfileBridge.form == "add" && ProfileBridge.form-kind == 2: VerticalLayout {

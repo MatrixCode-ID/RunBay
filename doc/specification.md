@@ -704,7 +704,7 @@ theme buttons. MCP `update_settings` accepts `console_theme` (`follow`, `light`,
 or `dark`); `get_settings` returns the saved `consoleTheme` preference.
 
 **Add profile** offers New folder, Existing folder, and Copy from profile.
-Give the profile a unique local name, an optional description, and a folder.
+Give the profile a unique local name, an optional multiline description, and a folder.
 New explicitly initializes empty RunBay data. Existing requires recognizable
 RunBay data. Add and Copy register the destination without activating it.
 Copy selects profile settings, apps, actions, scripts, groups, and icons by
@@ -716,7 +716,7 @@ environment values and use only selected RunBay files. The source must have no
 active runs. Use a destination without existing RunBay data. Publication
 preserves unrelated contents and registers only after the files are ready.
 
-**Edit profile** changes name, description, or Data folder, with Choose folder
+**Edit profile** changes name, multiline description, or Data folder, with Choose folder
 to locate an existing dataset. Repointing preserves the registration ID and
 leaves the former folder in place. Editing the active folder uses the same
 transition as switching. On startup or reload errors, recovery shows the

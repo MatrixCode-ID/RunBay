@@ -889,6 +889,50 @@ fn settings_defaults_and_profile_startup_render_in_both_themes_offscreen() {
 }
 
 #[test]
+fn profile_editor_expands_fields_and_preserves_description_line_breaks() {
+    use slint::platform::Key;
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let full = MainWindow::new().unwrap();
+    full.invoke_set_theme(1);
+    full.set_page("settings".into());
+    let profiles = full.global::<ProfileBridge>();
+    profiles.set_category(3);
+    full.show().unwrap();
+
+    for (form, width, x) in [("edit", 1100, 550), ("add", 640, 530)] {
+        profiles.set_form(form.into());
+        profiles.set_form_name("".into());
+        profiles.set_form_description("".into());
+        profiles.set_form_folder("".into());
+        window.set_size(PhysicalSize::new(width as u32, 736));
+        let frame = capture(&window, width, 736, &format!("profiles-form-{form}"));
+        let outline = full.global::<Theme>().get_outline();
+        let top = (130..340)
+            .find(|y| {
+                let pixel = frame[y * width + x];
+                (pixel.r, pixel.g, pixel.b) == (outline.red(), outline.green(), outline.blue())
+            })
+            .expect("the name field extends across the form");
+        click(&window, x as f32, (top + 18) as f32);
+        input(&window, "Workspace");
+        assert_eq!(profiles.get_form_name(), "Workspace");
+
+        key(&window, Key::Tab);
+        input(&window, "First line");
+        key(&window, Key::Return);
+        input(&window, "Second line");
+        assert_eq!(profiles.get_form_description(), "First line\nSecond line");
+
+        key(&window, Key::Tab);
+        input(&window, r"C:\src\workspace");
+        assert_eq!(profiles.get_form_folder(), r"C:\src\workspace");
+        capture(&window, width, 736, &format!("profiles-form-{form}-filled"));
+    }
+}
+
+#[test]
 fn profiles_render_in_all_modes_with_keyboard_recovery_and_confirmation() {
     use slint::platform::Key;
 
