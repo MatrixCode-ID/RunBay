@@ -639,7 +639,8 @@ fn home_navigator_scopes_wheel_and_find_shortcuts_offscreen() {
             .into(),
         actions: ModelRc::new(VecModel::from(vec![ActionButton {
             name: "Build".into(),
-            description: "Build description.\nAdditional notes.".into(),
+            description: "Build the application and start it when compilation succeeds. Restart the previous instance before opening the new one."
+                .into(),
             icon_name: "build".into(),
             enabled: true,
             ..ActionButton::default()
@@ -737,18 +738,38 @@ fn home_navigator_scopes_wheel_and_find_shortcuts_offscreen() {
         std::thread::sleep(std::time::Duration::from_millis(750));
         capture(&window, 640, 560, name)
     };
+    let app_tooltip = hover(105.0, 254.0, "app-description");
     let inverse = full.global::<Theme>().get_inverse_surface();
-    for (x, y, name) in [
-        (105.0, 254.0, "app-description"),
-        (39.0, 290.0, "action-description"),
-    ] {
-        let pixels = hover(x, y, name);
+    assert!(
+        app_tooltip
+            .iter()
+            .any(|p| (p.r, p.g, p.b) == (inverse.red(), inverse.green(), inverse.blue())),
+        "tooltip appears on the app name"
+    );
+
+    for (theme, scheme) in [(1, "light"), (2, "dark")] {
+        full.invoke_set_theme(theme);
+        let before = hover(500.0, 240.0, &format!("before-action-tooltip-{scheme}"));
+        let pixels = hover(39.0, 290.0, &format!("action-description-{scheme}"));
+        let inverse = full.global::<Theme>().get_inverse_surface();
+        let tooltip_rows = 316 * 640..400 * 640;
         assert!(
-            pixels
+            pixels[tooltip_rows.clone()]
                 .iter()
                 .any(|p| (p.r, p.g, p.b) == (inverse.red(), inverse.green(), inverse.blue())),
-            "tooltip appears on {name}"
+            "action tooltip uses the inverse surface in {scheme} mode"
         );
+        for index in tooltip_rows
+            .clone()
+            .filter(|index| !(39..379).contains(&(index % 640)))
+        {
+            assert_eq!(
+                pixels[index], before[index],
+                "extra tooltip frame in {scheme} mode"
+            );
+        }
+        let after = hover(500.0, 240.0, &format!("after-action-tooltip-{scheme}"));
+        assert_eq!(&after[tooltip_rows.clone()], &before[tooltip_rows]);
     }
 }
 

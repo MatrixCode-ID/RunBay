@@ -4,7 +4,7 @@ import { ProfileBridge } from "types.slint";
 import { ProfileSelector } from "components.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ActionBar, HiddenRunChip, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, OutputView, OutputBridge, ConsoleThemeButton, MenuSurface, MenuEntry, AppName } from "components.slint";
+import { ActionBar, HiddenRunChip, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, OutputView, OutputBridge, ConsoleThemeButton, MenuSurface, MenuEntry, AppName, TooltipContent } from "components.slint";
 import { Span, OutputRow, ActionButton, RunRow, AppRow, Clock, AppDrag } from "types.slint";
 
 // Data and callbacks shared by the Compact window and the Icon popup.
@@ -157,7 +157,7 @@ component MiniAppRow inherits Rectangle {
                 color: Theme.on-surface-variant;
                 font-size: Theme.label-small;
                 overflow: elide;
-                Tooltip { Text { text: app.warning; } }
+                Tooltip { TooltipContent { text: app.warning; } }
             }
             if app.error == "": HorizontalLayout {
                 spacing: 2px;
@@ -348,7 +348,7 @@ export component CompactWindow inherits Window {
                 accessible-role: text;
                 accessible-label: "Connected agents: " + MiniBridge.agents;
                 Tooltip {
-                    Text { text: "Connected agents: " + MiniBridge.agents; }
+                    TooltipContent { text: "Connected agents: " + MiniBridge.agents; }
                 }
             }
             SymbolButton {

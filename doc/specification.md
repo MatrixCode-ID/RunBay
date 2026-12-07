@@ -854,8 +854,9 @@ overload rendering.
   back to Consolas).
 - Button and connected-agent tooltips appear after a short hover delay in a
   popup above the surrounding content, so app cards and scroll views cannot
-  cover or clip them. They use the inverse surface colors and disappear when
-  the pointer leaves their target.
+  cover or clip them. Each popup has one rounded surface in the inverse theme
+  colors. Plain text tooltips size to their content up to 340 px and wrap at
+  word boundaries. Tooltips disappear when the pointer leaves their target.
 - The "Made with Slint" attribution is shown in the About dialog, as required by
   Slint's royalty-free license.
 

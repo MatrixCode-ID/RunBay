@@ -1116,26 +1116,29 @@ export component OutputView inherits Rectangle {
 // Content for Tooltip popups; the popup keeps it above surrounding UI and clipping.
 export component TooltipContent inherits Rectangle {
     in property <string> text;
-    width: min(340px, measurement.preferred-width + 16px);
+    // Constrain the popup's preferred size and fill its outer surface.
+    preferred-width: min(340px, measurement.preferred-width + 20px);
+    max-width: 340px;
     measurement := Text {
+        x: 0px;
         visible: false;
         text: root.text;
         font-size: Theme.label-medium;
     }
-    border-radius: 4px;
+    border-radius: Theme.corner-extra-small;
     background: Theme.inverse-surface;
-    min-height: 24px;
+    min-height: 28px;
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        padding-top: 4px;
-        padding-bottom: 4px;
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
         Text {
             text: root.text;
             color: Theme.inverse-on-surface;
             font-size: Theme.label-medium;
             vertical-alignment: center;
-            wrap: char-wrap;
+            wrap: word-wrap;
         }
     }
 }
