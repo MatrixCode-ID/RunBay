@@ -15,6 +15,14 @@ about 30 ms warm; idle CPU was 0 ms over 10 s, so the CPU target is met.
 
 - 2026-10-24 (user): no memory optimization during the v1 plan execution; it is
   handled by its own plan.
+- 2026-12-16 (user): Hardware (femtovg) stays the default and Software is an option
+  users can choose when the GPU causes problems, from Settings, the tray menu, or
+  `--renderer`. A failed Hardware start uses Software for the next session.
+- 2026-12-16 (user): the 30/60 MB targets count the working set and apply to
+  Software. Hardware gets its own targets: the final measured values plus 10%.
+- 2026-12-16 (user): windows are created on first use and their resources are
+  released while hidden. Five finished runs per app stay in memory, stored compactly.
+- 2026-12-16 (user): measurements are taken only while the plan is executed.
 
 ## Suspected causes (not verified)
 
@@ -25,6 +33,4 @@ about 30 ms warm; idle CPU was 0 ms over 10 s, so the CPU target is met.
 
 ## Open questions
 
-- Is the software renderer acceptable as the default when it meets the targets,
-  with femtovg only as an option?
-- Should the 30/60 MB targets count private bytes instead of the working set?
+None. The plan holds the final decisions.

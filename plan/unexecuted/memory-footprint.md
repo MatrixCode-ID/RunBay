@@ -1,38 +1,316 @@
-# Plan: Memory footprint
+# Plan: Memory footprint, rendering mode, and exact output copy
 
-- **Date:** 2026-10-24
-- **Status:** not executed — decisions below are the executor's proposals and must be
-  confirmed by the user before execution.
-- **Idea:** [doc/ideas/memory-footprint.md](../../doc/ideas/memory-footprint.md)
-- **Specification:** §11 (non-functional targets), §12 (renderer).
+- **Date:** 2026-10-24; rewritten with final decisions on 2026-12-16
+- **Status:** ready — not executed
+- **Ideas:** [memory-footprint.md](../../doc/ideas/memory-footprint.md),
+  [output-text-selection.md](../../doc/ideas/output-text-selection.md) (copy defect)
+- **Specification:** §5.3, §6, §8, §9, §10, §11, §12, §15.3
 
 ## 1. Goal
 
-Bring the idle working set to < 30 MB in Icon/Compact mode and < 60 MB in Full mode
-with 10,000 output lines (specification §11), or document the measured lower bound
-and change the targets with the user.
+1. Copied output is exactly the highlighted text.
+2. Users choose **Hardware** (GPU) or **Software** (CPU) rendering, and can reach that
+   choice even when the GPU leaves the windows unreadable.
+3. Idle memory meets the targets in §2.
 
-## 2. Proposed decisions (to confirm)
+The work has two stages. Stage 1 delivers complete, correct behavior and a measured
+baseline. Stage 2 optimizes memory in separate steps. Every step ends buildable, so
+the work can stop after any of them.
 
-| Topic | Proposal |
+## 2. Decisions (final, user, 2026-12-16)
+
+| Topic | Decision |
 | --- | --- |
-| Metric | Working set after 10 s idle, release build, measured by a script in `scripts/measure.ps1` (start, wait for the window, idle, read `WorkingSet64` and CPU time) |
-| Renderer | Measure femtovg and the software renderer; keep femtovg as default only if it can meet the targets, otherwise make software the default and femtovg an option |
-| Lazy windows | Create the Compact, Icon, and Icon popup windows on first use instead of at startup |
-| Output model | Keep the 10,000-line ring buffer; store lines as parsed spans only for the visible run |
-| Release workflow | No change |
+| Rendering modes | Hardware (femtovg, OpenGL) is the default. Software is the alternative for GPU problems. |
+| Where to choose | Settings → Appearance, a **Software rendering** check item in the tray menu, and `--renderer hardware\|software`. |
+| Failed hardware start | The next start uses Software for that session and says so. The saved preference does not change. |
+| Applying a change | Needs a restart. Ask **Restart now / Later**, naming active actions (they will be stopped) and connected agents. Agents must reconnect after the restart. |
+| Busy indicator in Software | The icon pulses, because Slint's software renderer does not rotate. Hardware keeps the spinner. |
+| Memory targets | Software: < 30 MB in Icon and Compact, < 60 MB in Full with 10,000 lines. Hardware: the final measured values plus 10%, recorded in the specification. |
+| Metric | Working set after 10 s idle. Private bytes are recorded beside it. |
+| Finished runs | Keep the output of 5 runs per app, with colors, in compact storage. No visible change. |
+| Windows not on screen | Create them on first use and release their native and GPU resources when hidden. |
+| Copy defect | Fixed in this plan. |
+| Measuring | Only during execution. Test windows may appear, using an isolated data folder and without taking focus. |
+| Commits | One commit per step on `work-bench` after its checks pass. No push. |
 
-## 3. Steps
+Defaults chosen by the plan author, consistent with existing behavior:
 
-1. Add `scripts/measure.ps1` and a development option `RUNBAY_RENDERER=software|femtovg`.
-2. Measure the baseline per mode (Full empty, Full with 10,000 lines, Compact, Icon)
-   for both renderers; record the numbers in this plan.
-3. Create the mode windows lazily; measure again.
-4. Apply the renderer decision; measure again.
-5. Reduce output model memory if Full with 10,000 lines is still above target.
-6. Update specification §11/§12 with the results and any changed target.
+- `--renderer` applies to one session, is not saved, and wins over the saved
+  preference and the failed-start fallback.
+- The preference is machine-local (`GlobalSettings`), not part of a profile.
+- MCP `get_settings` returns `renderer` and `update_settings` accepts it. An agent's
+  change is only saved. It never restarts RunBay.
+- Trimming the working set (`EmptyWorkingSet`, `SetProcessWorkingSetSize`) is not
+  allowed: it improves the number without reducing memory use.
 
-## 4. Done when
+## 3. Findings to build on
 
-The targets are met, or the measured values, causes, and options are documented and
-the user decided on new targets. `cargo test`, clippy, and fmt stay clean.
+Source references are from 2026-12-16, Slint 1.18.1.
+
+**Copy defect.** `OutputView` (`ui/components.slint`) takes `char-width` from the
+`preferred-width` of one `M`. Slint rounds preferred text widths up to a whole pixel
+(`text_layout_info`), but draws glyphs at their real advance. At 13 px and 100%
+scaling a character is about 7.62 px wide and is counted as 8 px. Hit testing and the
+highlight share the wrong width, so the copied columns match the highlight rectangle
+but not the text drawn on it. The error grows to the right: about two characters at
+column 41 and ten at column 200. In the reported case (path replaced by a placeholder) the highlight covered
+`` `C:\src\my-app\toolchai`` and the copy began one space earlier and lost `ai`. The
+same width makes the horizontal scroll range too long. Each span is also laid out at a
+rounded-up width, which adds up to 1 px per color change in the other direction.
+
+**Renderer selection.** `select_backend` (`src/ui/mod.rs`) always requests femtovg.
+Slint itself falls back to software when OpenGL 2 is missing, but not when a driver
+exists and misbehaves. The renderer is fixed for the process.
+
+**Software renderer limits.** No rotation, no drop shadows, no rounded clipping. Users
+of rotation: the busy icon and the dropdown arrow. Users of shadows: menus, dialogs,
+the action filter menu, and the Compact/Icon output card. The Icon window and popup
+are frameless and transparent, which the software surface may not support on Windows.
+
+**Memory.**
+- All four windows are created at startup. `hide()` keeps the native window and its
+  OpenGL context.
+- Slint releases both on hide when the environment variable
+  `SLINT_DESTROY_WINDOW_ON_HIDE` is set. It is read in the winit backend but is not a
+  documented API. The component and its state stay alive, and the native window is
+  created again by the event loop after `show()`, so `convert::hwnd` returns `None`
+  right after `show()`.
+- `native::on_created` already repeats its setup for a recreated window.
+- A displayed line is stored three times: in the run's `OutputBuffer`, as an
+  `OutputRow` with its own span model, and as a `String` in `Selection.lines`.
+- `RECENT_PER_APP` keeps five finished runs per app, each up to the line limit.
+
+## 4. Stage 1 — baseline
+
+### Step 0: Commit pending documentation
+
+If the documentation changes that close the v1 plan and prepare this plan are still
+uncommitted, commit them alone. Any unrelated change in the working tree is left
+alone and reported.
+
+### Step 1: Exact output selection and copy
+
+1. Measure `char-width` from a long run of characters: the `preferred-width` of 1,000
+   `M` characters divided by 1,000. The rounding error is then at most 0.001 px per
+   character.
+2. Add the start column to `Span` (filled in `convert::output_row`) and place each
+   span at `side-padding + column * char-width` instead of in a `HorizontalLayout`, so
+   color changes do not accumulate rounding.
+3. Keep using the single `char-width` for hit testing, highlight, and content width.
+4. Wide characters (CJK, emoji) stay a known limitation as in §5.3, but a span after
+   them now starts at its own column.
+5. Tests, offscreen, for the Full view and the popup view:
+   - 200 drawn characters and `200 * char-width` differ by less than 1 px, for regular
+     and bold text and at scale factors 1.0, 1.25, and 1.5;
+   - on a line with a bold colored span followed by plain text, dragging over the
+     drawn bounds of a known substring copies exactly that substring, both near the
+     start and beyond column 150;
+   - the highlight bounds match the drawn bounds within 1 px.
+   The tests must fail against the old measurement.
+
+Commit: `Fix output selection drifting from the drawn text`
+
+### Step 2: Rendering mode
+
+1. **Model:** `Renderer { Hardware, Software }` in `Settings` and `GlobalSettings`,
+   default Hardware, JSON field `renderer`. Older settings load unchanged.
+2. **Choice at startup**, as a pure function with unit tests, in this order:
+   `--renderer`, failed-start marker, saved preference. An invalid value is logged and
+   ignored.
+3. **Failed-start marker:** before showing the first window with Hardware, write a
+   marker in the runtime `meta` folder. Remove it after the first rendered frame
+   (`set_rendering_notifier`, `AfterRendering`) and on a normal exit. A marker found at
+   startup selects Software for that session, is removed, and a message explains it
+   and points to the setting. Isolated and standard instances use their own marker.
+   An error creating the window must end the process with the marker in place. Do not
+   ignore the result of the first `show()`.
+4. **Settings → Appearance → Interface:** *Rendering* with Hardware / Software and a
+   hint: "Use Software when windows look wrong or stay blank. Takes effect after a
+   restart." When the session uses another mode than the saved one, the hint says so.
+5. **Tray:** the *Software rendering* check item shows the saved preference.
+6. **Restart:** extract the restart part of `install_update` (save window state, stop
+   runs, start with `--updated`, release the tray and the pipe) and use it for both
+   cases. Replace the `exit_for_update` flag with the reason for the dialog. A change
+   from Settings uses the existing dialog. A change from the tray uses a native
+   Windows message box outside the UI thread, because Slint windows may be unreadable.
+   *Later* keeps the saved choice. If the new process cannot start, RunBay stays open
+   and reports it.
+   `--renderer` is dropped when restarting for a changed preference and kept when
+   restarting for an update. It never appears in the copied MCP setup or in client
+   registrations, which also use `restart_args`.
+7. **MCP:** add `renderer` to `get_settings`, `update_settings`, the catalog, and the
+   help text. Say that a change applies after a restart. Follow the MCP compatibility
+   guards in `CLAUDE.md`.
+
+Commit: `Add hardware and software rendering modes`
+
+### Step 3: Software mode appearance
+
+1. Expose the active mode to the UI as one theme property, set on every window.
+2. In Software, the busy icon changes opacity between 0.35 and 1 over about 1.2 s,
+   updated at most 10 times per second and only while it is visible and busy.
+3. In Software, the open dropdown arrow uses an `expand_less` Material Symbol, and
+   surfaces that rely on a shadow get a 1 px `outline-variant` border.
+4. Check the transparent Icon window and popup in Software. If their corners are drawn
+   opaque, shape them with a rounded window region (`SetWindowRgn`) and update it on
+   size and DPI changes. Square corners on the clipped console surface are accepted.
+5. Hardware looks and behaves as before.
+6. Offscreen tests cover the pulse, the arrow, and that neither animates while idle.
+
+Commit: `Adapt busy icons and surfaces to software rendering`
+
+### Step 4: Measurement tool and baseline
+
+1. Add `scripts/measure-memory.cmd` and `scripts/measure-memory/measure-memory.ps1`.
+   Parameters: executable, output folder (default
+   `../.artefacts/RunBay/memory`), repetitions (default 3).
+2. Use a release build and a disposable `--data-dir` with placeholder apps only. Never
+   touch the installed instance. Stop only processes the script started.
+3. Add a development option `--no-activate`: windows open without activation
+   (`with_winit_window_attributes_hook`, and no `bring_to_front`).
+4. Scenarios, each with both renderers:
+   Full without output; Full with 10,000 mixed-color lines displayed; Compact; Icon;
+   hidden to the tray from Full; Full after switching through every mode; and 10 apps
+   with 5 finished runs of 10,000 lines.
+5. Record the median working set, private bytes, CPU time over 10 s idle, time until
+   the window exists, and the loaded graphics driver modules. Print progress and write
+   a JSON and a Markdown report.
+6. Add the baseline table to §7 of this plan.
+
+Commit: `Add a memory measurement script and baseline`
+
+## 5. Stage 2 — memory optimization
+
+After each step, run the checks in §6, measure again, add a row to §7, and commit. If a
+step makes memory use worse or does not help, revert it and record the result.
+
+### Step 5: Release windows that are not on screen
+
+1. Set `SLINT_DESTROY_WINDOW_ON_HIDE` at the start of `main`, before any thread
+   starts. Remove it from the environment of every process RunBay starts (runs, shell
+   helpers, agent CLIs, the external editor), so Slint applications launched from
+   RunBay are not affected.
+2. Every path to the tray or another mode must end in Slint's `hide()`.
+3. Move work that needs the window handle after `show()` (always on top, tool window,
+   taskbar button, custom caption, maximized state, bring to front) to
+   `native::on_created`, or repeat it there. A pending "bring to front" must survive
+   until the window exists.
+4. Remove the closed window's entry from the `chrome` state map.
+5. Position, size, maximized state, an unsaved editor draft, scroll position, output
+   selection, theme, and profile state must survive hide and show. Restore what Slint
+   does not keep.
+6. Native regression test: after `hide()` no native window exists; after `show()` a new
+   one exists with its setup applied. This also detects a Slint update that drops the
+   variable.
+
+Commit: `Release native windows while they are hidden`
+
+### Step 6: Create Compact and Icon windows on first use
+
+1. `ModeWindows` creates Compact, Icon, and the Icon popup on first use. Full is still
+   created at startup, because it owns the editor, Settings, and dialogs.
+2. Creation binds callbacks and then pushes the complete current state (apps, output,
+   agents, badges, theme, profiles, settings, clock). Use one function per window for
+   this, so later changes have a single place.
+3. Updates to a window that does not exist are skipped. They must not create it.
+4. Tests: start in each mode, switch in every order, and compare the state of a window
+   created late with one created early.
+
+Commit: `Create Compact and Icon windows on first use`
+
+### Step 7: Compact output storage
+
+1. Replace the `VecDeque<OutputLine>` in `OutputBuffer` with blocks of up to 256 lines:
+   one text buffer, line ends, and the stderr flags. Drop whole blocks from the front
+   and skip the remaining lines by offset, so the line limit stays exact. Release
+   spare capacity when a run finishes.
+2. Keep the public `Run` methods and their results: absolute indices, `lines_from`,
+   `tail`, `range`, and the original ANSI text.
+3. Tests compare old and new behavior for trimming across blocks, offsets beyond both
+   ends, empty and very long lines, Unicode, and a changed line limit.
+
+Commit: `Store run output in compact blocks`
+
+### Step 8: Build output rows only when displayed
+
+1. Replace the `VecModel<OutputRow>` of the Full view and the popup with a `Model` that
+   stores the compact text plus the ANSI state at the start of each line, and creates
+   spans when a row is requested.
+2. Remove `Selection.lines`. The selection reads plain text through the model.
+3. Appending, trimming, and selecting notify only the affected rows. The widest line is
+   tracked while appending instead of by scanning all rows.
+4. Console theme switching, auto-scroll, selection while lines are trimmed, Copy all,
+   and opening logs from disk behave as before. The tests of step 1 still pass.
+
+Commit: `Build output rows on demand`
+
+### Step 9: Result and targets
+
+1. Measure all scenarios again. Compare them with the targets in §2.
+2. If Software misses a target, use the measurements to find the largest remaining
+   cause and fix it when the change stays within this plan (for example the image
+   cache or icon sizes). Otherwise record the value, the cause, and the options, add an
+   idea note, and continue. Do not change the Software targets.
+3. Set the Hardware targets to the final values plus 10%, rounded up to a whole MB.
+4. Reopening a hidden window should take less than 300 ms. Record the measured value.
+
+Commit: `Record memory results and targets`
+
+## 6. Checks and documentation for every step
+
+- Run builds and checks through the RunBay actions: *Check (fmt, clippy, test)*,
+  *Offscreen GUI checks*, *Offscreen navigation regression*, and *Build Windows x64 for
+  verification*. Add a *Measure memory* action for step 4. Fix actions that hide their
+  output before using them.
+- Step 2 changes MCP schemas: run the complete `tests/mcp.rs` and *Check Claude Code
+  MCP*, and report the results for both lifecycles. Test that a bridge reconnects after
+  the renderer restart.
+- GUI checks stay offscreen, except the measurement windows and the native window tests.
+- Update the specification in the same commit as the behavior: §5.3 (measurement and
+  span placement), §6 (window creation and release), §8 and the settings table, §9
+  (tray item), §10 (`--renderer`, `--no-activate`), §11 (targets per renderer), §12
+  (software appearance), §15.3 (`renderer`). Update the README for the new setting and
+  `--renderer software` as the way out of a blank window.
+- Update the release note candidate in the same commit: the copy fix under `## Fixes`,
+  rendering mode and lower memory use under `## New features`, and `## Summary`.
+- Repository content is in English and has no machine paths or private data.
+
+## 7. Measurements
+
+Filled in during execution. One table per renderer, in MB, working set / private bytes.
+
+| Scenario | Baseline | Step 5 | Step 6 | Step 7 | Step 8 | Target |
+| --- | --- | --- | --- | --- | --- | --- |
+| Full without output | | | | | | |
+| Full with 10,000 lines | | | | | | |
+| Compact | | | | | | |
+| Icon | | | | | | |
+| Hidden to the tray | | | | | | |
+| Full after all modes | | | | | | |
+| 10 apps × 5 finished runs | | | | | | |
+
+## 8. Risks and fallbacks
+
+| Problem | Fallback |
+| --- | --- |
+| Releasing windows on hide flickers, loses state, or breaks window snapping | Use it only for Compact, Icon, and the popup; keep the Full window and record the cost |
+| A popup that opens often becomes slow | Release the Icon popup only when leaving Icon mode |
+| `AfterRendering` is not reported reliably | Remove the marker 5 s after the first window exists |
+| A failed-start marker is left by a power loss or a killed process | Accepted: one session in Software, then Hardware again |
+| The measured text width differs between renderers | Measure per window at run time, as in step 1; never hard-code a width |
+| A custom output model breaks `ListView` behavior | Keep `VecModel`, but store rows without spans and without the second text copy |
+| A step cannot be completed | Leave the last green commit, finish independent steps, and report the blocker |
+
+## 9. Done when
+
+- The copied text equals the highlighted text in Full, Compact, and Icon output.
+- Both rendering modes work in every display mode, can be changed from Settings, the
+  tray, and the command line, and a failed hardware start recovers by itself.
+- §7 is complete, Software meets its targets or the deviation is documented, and the
+  Hardware targets are recorded.
+- All checks pass, the specification, README, and release note candidate are current,
+  and every step is committed on `work-bench`.
+- An execution report is added to this file: commits, check results, measurements,
+  choices made where the plan was silent, and a short visual checklist for the user.
+  The file is then moved to `plan/executed/` and its links are updated.

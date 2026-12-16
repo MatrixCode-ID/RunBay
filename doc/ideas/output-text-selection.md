@@ -62,3 +62,12 @@ no extra elements are created. It fits well with the planned attribute rendering
 - 2026-10-24: Implemented the plan, including Full/Compact/Icon selection,
   copying, follow-mode pause, and drag auto-scroll. Automated checks passed;
   the agreed visual checklist remains for the user.
+
+## Follow-up: copied text differs from the highlight
+
+- 2026-12-16 (user report): the copied text starts and ends to the left of the
+  highlighted text. Cause: the character width comes from one measured character,
+  which Slint rounds up to a whole pixel (7.62 px becomes 8 px), so the error grows
+  with the column.
+- 2026-12-16 (user): fix it as part of the
+  [memory footprint plan](../../plan/unexecuted/memory-footprint.md), step 1.
