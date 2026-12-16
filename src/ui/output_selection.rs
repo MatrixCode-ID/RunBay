@@ -3,42 +3,33 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Model, VecModel};
+use slint::ComponentHandle;
 
-use super::{Controller, selection::Selection};
-use crate::{OutputBridge, OutputRow, platform};
+use super::{Controller, output_model::OutputModel};
+use crate::{OutputBridge, platform};
 
 impl Controller {
+    /// The output of the Full view, or of the Compact and Icon popup.
+    fn output_model(&self, popup: bool) -> Rc<OutputModel> {
+        let state = self.state.borrow();
+        if popup {
+            state.popup.output.clone()
+        } else {
+            state.output.clone()
+        }
+    }
+
     /// Reads only lines not already displayed, avoiding duplicate batched events
     /// when a run is opened between output collection and event delivery.
     pub(super) fn append_pending_lines(&self, run_id: &str, popup: bool) {
-        let next = {
-            let state = self.state.borrow();
-            if popup {
-                state.popup.selection.next()
-            } else {
-                state.selection.next()
-            }
-        };
+        let output = self.output_model(popup);
+        let next = output.next();
         let Some(run) = self.manager().find(run_id) else {
             return;
         };
         let (first, lines) = run.lines_from(next);
         if first > next {
-            let model = {
-                let mut state = self.state.borrow_mut();
-                if popup {
-                    state.popup.selection.reset(first);
-                    state.popup.parser = crate::ansi::AnsiParser::new();
-                    state.popup.output.clone()
-                } else {
-                    state.selection.reset(first);
-                    state.parser = crate::ansi::AnsiParser::new();
-                    state.columns = 0;
-                    state.output.clone()
-                }
-            };
-            model.set_vec(Vec::new());
+            output.reset(first);
         }
         if popup {
             self.append_popup_lines(&lines);
@@ -64,23 +55,17 @@ impl Controller {
     }
 
     fn selection_event(&self, popup: bool, kind: &str, row: i32, column: i32, shift: bool) {
+        let output = self.output_model(popup);
         if kind == "copy" {
-            let text = {
-                let state = self.state.borrow();
-                if popup {
-                    state.popup.selection.text()
-                } else {
-                    state.selection.text()
-                }
-            };
+            let text = output.selected_text();
             if !text.is_empty() {
                 self.report(platform::copy_text(&text));
             }
             return;
         }
+        let mut clicks = 1;
         {
             let mut state = self.state.borrow_mut();
-            let mut clicks = 1;
             if kind == "start" {
                 let now = Instant::now();
                 if !shift
@@ -97,11 +82,8 @@ impl Controller {
             } else {
                 state.selection_click = None;
             }
-            let selection = if popup {
-                &mut state.popup.selection
-            } else {
-                &mut state.selection
-            };
+        }
+        output.select(|selection| {
             let position = selection.position(row, column);
             match kind {
                 "start" if shift => selection.extend(position),
@@ -115,28 +97,13 @@ impl Controller {
                 "clear" => selection.clear(),
                 key => selection.key(key),
             }
-        }
+        });
         self.refresh_selection(popup);
     }
 
+    /// Tells the output views whether text is selected and where the caret is.
     pub(super) fn refresh_selection(&self, popup: bool) {
-        let (selected, focus, changes, model) = {
-            let state = self.state.borrow();
-            let (selection, model) = if popup {
-                (&state.popup.selection, state.popup.output.clone())
-            } else {
-                (&state.selection, state.output.clone())
-            };
-            (
-                selection.range().is_some(),
-                selection.focus_row(),
-                row_changes(selection, &model),
-                model,
-            )
-        };
-        for (index, row) in changes {
-            model.set_row_data(index, row);
-        }
+        let (selected, focus) = self.output_model(popup).selection();
         if popup {
             self.each_mini_output(|bridge| {
                 bridge.set_popup_selected(selected);
@@ -149,20 +116,4 @@ impl Controller {
             bridge.set_full_focus(focus);
         }
     }
-}
-
-fn row_changes(selection: &Selection, model: &VecModel<OutputRow>) -> Vec<(usize, OutputRow)> {
-    model
-        .iter()
-        .enumerate()
-        .filter_map(|(index, mut row)| {
-            let (from, to) = selection.columns(selection.first + index as u64);
-            if (row.selected_from, row.selected_to) == (from, to) {
-                return None;
-            }
-            row.selected_from = from;
-            row.selected_to = to;
-            Some((index, row))
-        })
-        .collect()
 }

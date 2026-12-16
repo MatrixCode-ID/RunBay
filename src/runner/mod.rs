@@ -8,3 +8,4 @@ pub mod shell;
 
 pub use job::Job;
 pub use manager::{OutputLine, Run, RunEvent, RunInfo, RunManager, RunRequest, StartOutcome};
+pub(crate) use output::OutputBuffer;

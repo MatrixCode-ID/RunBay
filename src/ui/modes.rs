@@ -5,15 +5,14 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
+use slint::{ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize};
 
 use super::{Controller, convert, with_controller};
-use crate::ansi::AnsiParser;
 use crate::data::{IconSize, Mode, WindowRect, WindowState};
 use crate::platform::chrome::{self, Kind};
 use crate::platform::{self, monitors};
 use crate::runner::{OutputLine, RunRequest};
-use crate::{CompactWindow, IconPopup, IconWindow, MiniBridge, OutputBridge, OutputRow};
+use crate::{CompactWindow, IconPopup, IconWindow, MiniBridge, OutputBridge};
 
 /// The Compact and Icon windows. Each is created when it is first needed and then kept;
 /// updates reach only the windows that exist, and a new window receives the complete
@@ -55,21 +54,9 @@ pub(super) enum Surface {
 #[derive(Default)]
 pub struct PopupState {
     pub run_id: Option<String>,
-    pub output: Rc<VecModel<OutputRow>>,
-    pub parser: AnsiParser,
-    pub selection: super::selection::Selection,
+    pub(super) output: Rc<super::output_model::OutputModel>,
     /// Changes whenever another run is opened.
     pub generation: i32,
-}
-
-impl PopupState {
-    /// The length of the longest line.
-    fn columns(&self) -> i32 {
-        slint::Model::iter(&*self.output)
-            .map(|row| row.plain_text.chars().count())
-            .max()
-            .unwrap_or(0) as i32
-    }
 }
 
 /// Edge snapping of the floating icon: the nearest left or right edge of the work area of
@@ -207,7 +194,7 @@ impl Controller {
         self.refresh_selection(true);
         let (columns, generation) = {
             let state = self.state.borrow();
-            (state.popup.columns(), state.popup.generation)
+            (state.popup.output.columns(), state.popup.generation)
         };
         self.each_mini(|g| g.set_output_columns(columns));
         self.each_mini_output(|g| g.set_popup_generation(generation));
@@ -460,14 +447,13 @@ impl Controller {
             },
             None => (0, Vec::new()),
         };
-        {
+        let output = {
             let mut st = self.state.borrow_mut();
             st.popup.run_id = run_id;
-            st.popup.parser = AnsiParser::new();
-            st.popup.selection.reset(first);
-            st.popup.output.set_vec(Vec::new());
             st.popup.generation = st.popup.generation.wrapping_add(1);
-        }
+            st.popup.output.clone()
+        };
+        output.reset(first);
         self.append_popup_lines(&lines);
         self.refresh_popup_header();
         let generation = self.state.borrow().popup.generation;
@@ -475,32 +461,10 @@ impl Controller {
     }
 
     pub(super) fn append_popup_lines(&self, lines: &[OutputLine]) {
-        let mut st = self.state.borrow_mut();
         let limit = self.settings().read().unwrap().output_line_limit.max(100) as usize;
-        let model = st.popup.output.clone();
-        let rows: Vec<OutputRow> = lines
-            .iter()
-            .map(|line| {
-                let index = st.popup.selection.next();
-                let row = convert::output_row(&mut st.popup.parser, line, index);
-                st.popup
-                    .selection
-                    .lines
-                    .push_back(row.plain_text.to_string());
-                row
-            })
-            .collect();
-        st.popup.selection.trim(limit);
-        drop(st);
-        for row in rows {
-            model.push(row);
-        }
-        let excess = slint::Model::row_count(&*model).saturating_sub(limit);
-        for _ in 0..excess {
-            model.remove(0);
-        }
-        let columns = self.state.borrow().popup.columns();
-        self.each_mini(|bridge| bridge.set_output_columns(columns));
+        let output = self.state.borrow().popup.output.clone();
+        output.append(lines, limit);
+        self.each_mini(|bridge| bridge.set_output_columns(output.columns()));
         self.refresh_selection(true);
     }
 

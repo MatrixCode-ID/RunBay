@@ -11,6 +11,7 @@ mod lifecycle;
 mod mcp_setup;
 mod modes;
 mod native;
+mod output_model;
 mod output_selection;
 mod profiles;
 mod renderer;
@@ -29,16 +30,15 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::ansi::AnsiParser;
 use crate::data::profiles::{Profiles, Runtime};
 use crate::data::{ActionKind, AppDef, Groups, LoadedApp, RunRecord, Settings, Store, ThemePref};
 use crate::ipc::host::Host;
 use crate::ipc::{self, Hello, pipe::PipeListener};
 use crate::platform;
 use crate::runner::{OutputLine, Run, RunEvent, RunManager, RunRequest, StartOutcome};
-use crate::{ActionButton, AppRow, MainWindow, OutputRow, RunRow};
+use crate::{ActionButton, AppRow, MainWindow, RunRow};
 
 /// How RunBay was started.
 #[derive(Debug, Clone, Default)]
@@ -129,7 +129,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         },
         icon_timer: RefCell::new(None),
         state: RefCell::new(State {
-            output: Rc::new(VecModel::default()),
+            output: Rc::default(),
             recovering: profiles.error().is_some(),
             expanded_folders: window_state.expanded_folders,
             home: home::HomeView::new(window_state.home_group, window_state.collapsed_groups),
@@ -239,11 +239,8 @@ struct State {
     history: HashMap<String, Vec<RunRecord>>,
     /// The run shown in the output panel.
     displayed: Option<String>,
-    output: Rc<VecModel<OutputRow>>,
-    selection: selection::Selection,
+    output: Rc<output_model::OutputModel>,
     selection_click: Option<(std::time::Instant, bool, i32, i32, u8)>,
-    parser: AnsiParser,
-    columns: usize,
     /// A request waiting for the "ask" dialog.
     pending_ask: Option<RunRequest>,
     /// The app waiting for the remove confirmation.
@@ -407,12 +404,8 @@ impl Controller {
             let c = c.clone();
             ui.on_clear_output(move || {
                 if let Some(c) = c() {
-                    let mut st = c.state.borrow_mut();
-                    st.output.set_vec(Vec::new());
-                    let next = st.selection.next();
-                    st.selection.reset(next);
-                    st.columns = 0;
-                    drop(st);
+                    let output = c.state.borrow().output.clone();
+                    output.clear();
                     c.ui().set_output_columns(0);
                     c.refresh_selection(false);
                     c.ui().invoke_scroll_to_end();
@@ -758,50 +751,27 @@ impl Controller {
     }
 
     fn append_lines(&self, lines: &[OutputLine]) {
-        let mut st = self.state.borrow_mut();
         let limit = self.settings().read().unwrap().output_line_limit.max(100) as usize;
-        let mut columns = st.columns;
-        let rows: Vec<OutputRow> = lines
-            .iter()
-            .map(|line| {
-                let index = st.selection.next();
-                let row = convert::output_row(&mut st.parser, line, index);
-                columns = columns.max(row.plain_text.chars().count());
-                st.selection.lines.push_back(row.plain_text.to_string());
-                row
-            })
-            .collect();
-        st.columns = columns;
-        st.selection.trim(limit);
-        let model = st.output.clone();
-        drop(st);
-        for row in rows {
-            model.push(row);
-        }
-        let excess = model.row_count().saturating_sub(limit);
-        for _ in 0..excess {
-            model.remove(0);
-        }
-        self.ui().set_output_columns(columns as i32);
+        let output = self.state.borrow().output.clone();
+        output.append(lines, limit);
+        self.ui().set_output_columns(output.columns());
         self.refresh_selection(false);
     }
 
     /// Shows the output of a run (live when active) in the output panel.
     fn display(&self, run_id: Option<String>) {
-        {
+        let output = {
             let mut st = self.state.borrow_mut();
             st.displayed = run_id.clone();
-            st.output.set_vec(Vec::new());
-            st.parser = AnsiParser::new();
-            st.selection.reset(0);
-            st.columns = 0;
             st.displayed_log = None;
-        }
+            st.output.clone()
+        };
+        output.reset(0);
         self.ui().set_output_columns(0);
         if let Some(id) = &run_id {
             if let Some(run) = self.manager().find(id) {
                 let (first, lines) = run.lines();
-                self.state.borrow_mut().selection.reset(first);
+                output.reset(first);
                 self.append_lines(&lines);
             } else if let Some((record, path)) = self.find_record(id) {
                 let _ = record;
@@ -816,7 +786,7 @@ impl Controller {
                             .collect();
                         let limit = self.settings().read().unwrap().output_line_limit as usize;
                         let skip = lines.len().saturating_sub(limit);
-                        self.state.borrow_mut().selection.reset(skip as u64);
+                        output.reset(skip as u64);
                         self.append_lines(&lines[skip..]);
                     }
                     Err(e) => self.snackbar(format!("cannot read {}: {e}", path.display())),

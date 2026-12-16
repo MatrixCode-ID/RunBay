@@ -999,7 +999,9 @@ impl<'a> Sink<'a> {
         if let Some(log) = self.log.as_mut() {
             let _ = writeln!(log, "{}", ansi::strip(&line.text));
         }
-        self.run.0.output.lock().unwrap().push(&line);
+        let mut output = self.run.0.output.lock().unwrap();
+        output.push(&line.text, line.stderr, ());
+        drop(output);
         self.pending.push(line);
     }
 

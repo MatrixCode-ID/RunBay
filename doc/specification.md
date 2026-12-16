@@ -303,6 +303,10 @@ app, RunBay shows a warning with **Stop and run**, **Run in parallel**, and
 - The display buffer is limited to **10,000 lines per run** (ring buffer); old
   lines leave the screen, but the log on disk stays complete. The limit can be
   changed in settings.
+- Lines are kept as compact text. Styled spans are created only for the rows that
+  are visible, and new, dropped, or newly selected lines update only their own rows.
+  The horizontal scroll range follows the longest line since the view was opened or
+  cleared.
 - Auto-scroll follows the output; it pauses when the user scrolls up and resumes
   when scrolled back to the bottom with no selection. A selection pauses follow
   mode; clearing it resumes following only when the view is at the bottom.

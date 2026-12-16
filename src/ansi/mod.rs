@@ -88,9 +88,10 @@ pub struct Segment {
     pub bold: bool,
 }
 
-/// Current SGR state, carried from line to line by [`AnsiParser`].
+/// The SGR state, carried from line to line as a terminal does. It is small, so a view
+/// can keep the state at the start of every line and parse any line on its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Style {
+pub struct Style {
     fg: Option<Color>,
     bold: bool,
 }
@@ -179,35 +180,24 @@ impl Perform for Collector {
     }
 }
 
-/// Parses lines one after another, keeping the SGR state between lines as a terminal does.
-#[derive(Default)]
-pub struct AnsiParser {
-    parser: Parser,
-    style: Style,
-}
-
-impl AnsiParser {
-    /// Creates a parser with the default style.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Parses one line (without its line break) into segments.
+impl Style {
+    /// Parses one line (without its line break) that starts with this style into
+    /// segments, and becomes the style at its end. A sequence that is cut off by the end
+    /// of the line is dropped.
     pub fn parse_line(&mut self, line: &str) -> Vec<Segment> {
         let mut collector = Collector {
-            style: self.style,
+            style: *self,
             segments: Vec::new(),
         };
-        self.parser.advance(&mut collector, line.as_bytes());
-        self.style = collector.style;
+        Parser::new().advance(&mut collector, line.as_bytes());
+        *self = collector.style;
         collector.segments
     }
 }
 
 /// Removes every escape sequence from `line`, keeping only the text.
 pub fn strip(line: &str) -> String {
-    let mut parser = AnsiParser::new();
-    parser
+    Style::default()
         .parse_line(line)
         .into_iter()
         .map(|s| s.text)
@@ -220,7 +210,7 @@ mod tests {
 
     #[test]
     fn plain_text_is_one_segment() {
-        let segs = AnsiParser::new().parse_line("hello world");
+        let segs = Style::default().parse_line("hello world");
         assert_eq!(segs.len(), 1);
         assert_eq!(segs[0].text, "hello world");
         assert_eq!(segs[0].fg, None);
@@ -228,7 +218,7 @@ mod tests {
 
     #[test]
     fn basic_and_bright_colors_and_bold() {
-        let segs = AnsiParser::new().parse_line("\x1b[31mred\x1b[0m \x1b[1;92mok\x1b[22m!");
+        let segs = Style::default().parse_line("\x1b[31mred\x1b[0m \x1b[1;92mok\x1b[22m!");
         assert_eq!(segs[0].text, "red");
         assert_eq!(segs[0].fg, Some(Color::Indexed(1)));
         assert_eq!(segs[1].text, " ");
@@ -242,7 +232,7 @@ mod tests {
 
     #[test]
     fn colors_256_and_truecolor() {
-        let segs = AnsiParser::new().parse_line("\x1b[38;5;208ma\x1b[38;2;1;2;3mb\x1b[48;5;1mc");
+        let segs = Style::default().parse_line("\x1b[38;5;208ma\x1b[38;2;1;2;3mb\x1b[48;5;1mc");
         assert_eq!(segs[0].fg, Some(Color::Indexed(208)));
         assert_eq!(segs[1].fg, Some(Color::Rgb(1, 2, 3)));
         // Background is ignored and does not disturb the foreground.
@@ -256,7 +246,7 @@ mod tests {
 
     #[test]
     fn state_carries_across_lines() {
-        let mut p = AnsiParser::new();
+        let mut p = Style::default();
         p.parse_line("\x1b[33mstart");
         let segs = p.parse_line("next");
         assert_eq!(segs[0].fg, Some(Color::Indexed(3)));

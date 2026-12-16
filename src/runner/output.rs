@@ -1,4 +1,4 @@
-//! The output of one run, kept in compact blocks instead of one allocation per line.
+//! Output lines kept in compact blocks instead of one allocation per line.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -9,43 +9,66 @@ use super::OutputLine;
 /// dropped lines stay allocated.
 const BLOCK_LINES: usize = 256;
 
+/// A line in an [`OutputBuffer`].
+pub(crate) struct LineRef<'a, M> {
+    /// The original text, including escape sequences.
+    pub(crate) text: &'a str,
+    /// Whether the line came from stderr.
+    pub(crate) stderr: bool,
+    /// What the owner of the buffer stored with the line.
+    pub(crate) meta: M,
+}
+
 /// Consecutive lines in one text buffer, without separators.
-#[derive(Default)]
-struct Block {
+struct Block<M> {
     text: String,
     /// The end of each line in `text`.
     ends: Vec<usize>,
     /// One bit per line: the line came from stderr.
     stderr: [u64; BLOCK_LINES / 64],
+    meta: Vec<M>,
 }
 
-impl Block {
-    fn push(&mut self, line: &OutputLine) {
-        let index = self.ends.len();
-        if line.stderr {
-            self.stderr[index / 64] |= 1 << (index % 64);
+impl<M: Copy> Block<M> {
+    fn new() -> Self {
+        Self {
+            text: String::new(),
+            ends: Vec::new(),
+            stderr: [0; BLOCK_LINES / 64],
+            meta: Vec::new(),
         }
-        self.text.push_str(&line.text);
-        self.ends.push(self.text.len());
     }
 
-    fn line(&self, index: usize) -> OutputLine {
+    fn push(&mut self, text: &str, stderr: bool, meta: M) {
+        let index = self.ends.len();
+        if stderr {
+            self.stderr[index / 64] |= 1 << (index % 64);
+        }
+        self.text.push_str(text);
+        self.ends.push(self.text.len());
+        self.meta.push(meta);
+    }
+
+    fn line(&self, index: usize) -> LineRef<'_, M> {
         let start = index.checked_sub(1).map_or(0, |before| self.ends[before]);
-        OutputLine {
-            text: self.text[start..self.ends[index]].to_string(),
+        LineRef {
+            text: &self.text[start..self.ends[index]],
             stderr: self.stderr[index / 64] & (1 << (index % 64)) != 0,
+            meta: self.meta[index],
         }
     }
 
     fn shrink(&mut self) {
         self.text.shrink_to_fit();
         self.ends.shrink_to_fit();
+        self.meta.shrink_to_fit();
     }
 }
 
-/// The last `limit` lines of a run. Every block except the last one is full.
-pub(super) struct OutputBuffer {
-    blocks: VecDeque<Block>,
+/// The last lines of a run, each with a value of type `M`. Every block except the last
+/// one is full.
+pub(crate) struct OutputBuffer<M = ()> {
+    blocks: VecDeque<Block<M>>,
     /// Index (from the start of the run) of the first line in memory.
     first: u64,
     /// Lines at the start of the first block that are already beyond the limit.
@@ -54,20 +77,34 @@ pub(super) struct OutputBuffer {
     limit: usize,
 }
 
-impl OutputBuffer {
+impl<M: Copy> Default for OutputBuffer<M> {
+    fn default() -> Self {
+        Self::starting_at(0)
+    }
+}
+
+impl<M: Copy> OutputBuffer<M> {
     /// An empty buffer that keeps the last `limit` lines.
     pub(super) fn new(limit: usize) -> Self {
         Self {
+            limit,
+            ..Self::starting_at(0)
+        }
+    }
+
+    /// An empty buffer without a limit whose first line has the index `first`.
+    pub(crate) fn starting_at(first: u64) -> Self {
+        Self {
             blocks: VecDeque::new(),
-            first: 0,
+            first,
             dropped: 0,
             len: 0,
-            limit,
+            limit: usize::MAX,
         }
     }
 
     /// Appends a line and drops the oldest one when the limit is exceeded.
-    pub(super) fn push(&mut self, line: &OutputLine) {
+    pub(crate) fn push(&mut self, text: &str, stderr: bool, meta: M) {
         if self
             .blocks
             .back()
@@ -76,36 +113,48 @@ impl OutputBuffer {
             if let Some(full) = self.blocks.back_mut() {
                 full.shrink();
             }
-            self.blocks.push_back(Block::default());
+            self.blocks.push_back(Block::new());
         }
         if let Some(block) = self.blocks.back_mut() {
-            block.push(line);
+            block.push(text, stderr, meta);
         }
         self.len += 1;
-        if self.len > self.limit {
-            self.len -= 1;
-            self.first += 1;
-            self.dropped += 1;
-            if self.dropped == BLOCK_LINES {
-                self.blocks.pop_front();
-                self.dropped = 0;
-            }
+        self.trim(self.limit);
+    }
+
+    /// Drops the oldest lines beyond `limit`.
+    pub(crate) fn trim(&mut self, limit: usize) {
+        let excess = self.len.saturating_sub(limit);
+        self.len -= excess;
+        self.first += excess as u64;
+        self.dropped += excess;
+        while self.dropped >= BLOCK_LINES {
+            self.blocks.pop_front();
+            self.dropped -= BLOCK_LINES;
         }
     }
 
     /// Index (from the start of the run) of the first line in memory.
-    pub(super) fn first(&self) -> u64 {
+    pub(crate) fn first(&self) -> u64 {
         self.first
     }
 
     /// Number of lines in memory.
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.len
     }
 
     /// Number of lines produced so far, including dropped ones.
-    pub(super) fn total(&self) -> u64 {
+    pub(crate) fn total(&self) -> u64 {
         self.first + self.len as u64
+    }
+
+    /// A line in memory; `index` counts from the first one.
+    pub(crate) fn line(&self, index: usize) -> Option<LineRef<'_, M>> {
+        (index < self.len).then(|| {
+            let index = index + self.dropped;
+            self.blocks[index / BLOCK_LINES].line(index % BLOCK_LINES)
+        })
     }
 
     /// Copies lines; `range` counts from the first line in memory and may reach beyond
@@ -113,9 +162,10 @@ impl OutputBuffer {
     pub(super) fn get(&self, range: Range<usize>) -> Vec<OutputLine> {
         let end = range.end.min(self.len);
         (range.start.min(end)..end)
-            .map(|index| {
-                let index = index + self.dropped;
-                self.blocks[index / BLOCK_LINES].line(index % BLOCK_LINES)
+            .filter_map(|index| self.line(index))
+            .map(|line| OutputLine {
+                text: line.text.to_string(),
+                stderr: line.stderr,
             })
             .collect()
     }
@@ -148,10 +198,10 @@ mod tests {
     #[test]
     fn matches_a_plain_list_of_lines() {
         for limit in [1, 100, 255, 256, 257, 700, 5000] {
-            let mut buffer = OutputBuffer::new(limit);
+            let mut buffer = OutputBuffer::<()>::new(limit);
             let mut plain: VecDeque<OutputLine> = VecDeque::new();
             for count in 1..=2000 {
-                buffer.push(&line(count));
+                buffer.push(&line(count).text, line(count).stderr, ());
                 plain.push_back(line(count));
                 if plain.len() > limit {
                     plain.pop_front();
@@ -181,7 +231,7 @@ mod tests {
 
     #[test]
     fn an_empty_buffer_returns_no_lines() {
-        let mut buffer = OutputBuffer::new(100);
+        let mut buffer = OutputBuffer::<()>::new(100);
         assert!(buffer.get(0..10).is_empty());
         buffer.finish();
         assert_eq!((buffer.first(), buffer.total()), (0, 0));

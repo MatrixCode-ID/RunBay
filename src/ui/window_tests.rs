@@ -229,7 +229,8 @@ fn window_states(folder: &Path, early: bool) -> Vec<Vec<Vec<String>>> {
         text: text.into(),
         stderr: false,
     }));
-    c.state.borrow_mut().popup.selection.all();
+    let output = c.state.borrow().popup.output.clone();
+    output.select(|selection| selection.all());
     c.refresh_selection(true);
     // The clock counts from the first use in the process.
     std::thread::sleep(std::time::Duration::from_millis(1100));

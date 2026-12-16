@@ -5,9 +5,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ModelRc, VecModel};
 use std::collections::BTreeSet;
 
-use crate::ansi::AnsiParser;
+use crate::ansi::Style;
 use crate::data::{ActionTree, EntryKey, RunRecord, Visibility, action_tree};
-use crate::runner::{OutputLine, RunInfo};
+use crate::runner::RunInfo;
 use crate::{ActionButton, ActionTreeRow, OutputRow, RunRow, Span};
 
 pub(super) fn entry_key(key: &EntryKey) -> String {
@@ -146,10 +146,10 @@ pub fn initial(name: &str) -> String {
 }
 
 /// Converts one output line into styled spans.
-pub fn output_row(parser: &mut AnsiParser, line: &OutputLine, index: u64) -> OutputRow {
+pub fn output_row(style: &mut Style, text: &str, stderr: bool, index: u64) -> OutputRow {
     let mut next_column = 0;
-    let spans: Vec<Span> = parser
-        .parse_line(&line.text)
+    let spans: Vec<Span> = style
+        .parse_line(text)
         .into_iter()
         .map(|s| {
             let (colored, color, dark_color) = match s.fg {
@@ -186,7 +186,7 @@ pub fn output_row(parser: &mut AnsiParser, line: &OutputLine, index: u64) -> Out
         selected_from: -1,
         selected_to: -1,
         spans: ModelRc::new(VecModel::from(spans)),
-        stderr: line.stderr,
+        stderr,
     }
 }
 
@@ -299,13 +299,10 @@ mod tests {
 
     #[test]
     fn output_keeps_both_palettes_and_preserves_explicit_colors() {
-        let mut parser = AnsiParser::new();
         let row = output_row(
-            &mut parser,
-            &OutputLine {
-                text: "\x1b[31mred\x1b[38;5;200mindexed\x1b[38;2;12;34;56mrgb\x1b[0mplain".into(),
-                stderr: false,
-            },
+            &mut Style::default(),
+            "\x1b[31mred\x1b[38;5;200mindexed\x1b[38;2;12;34;56mrgb\x1b[0mplain",
+            false,
             42,
         );
         assert_eq!(row.plain_text, "redindexedrgbplain");

@@ -1,6 +1,7 @@
 //! Character-based output selection, independent of rendering and ANSI styling.
 
-use std::collections::VecDeque;
+use crate::ansi::Style;
+use crate::runner::{OutputBuffer, OutputLine};
 
 /// A position in the run, stable when earlier rows leave the on-screen buffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -9,11 +10,19 @@ pub(super) struct Position {
     pub column: usize,
 }
 
-/// Cached plain lines and the selection belonging to one output view.
+/// What is remembered about a line besides its text with escape sequences.
+#[derive(Clone, Copy)]
+struct LineStart {
+    /// The style at the start of the line.
+    style: Style,
+    /// Characters without escape sequences.
+    columns: u32,
+}
+
+/// The lines of one output view and the selection in them.
 #[derive(Default)]
 pub(super) struct Selection {
-    pub first: u64,
-    pub lines: VecDeque<String>,
+    lines: OutputBuffer<LineStart>,
     anchor: Option<Position>,
     focus: Option<Position>,
 }
@@ -21,32 +30,67 @@ pub(super) struct Selection {
 impl Selection {
     pub fn reset(&mut self, first: u64) {
         *self = Self {
-            first,
+            lines: OutputBuffer::starting_at(first),
             ..Self::default()
         };
     }
 
+    /// The run index of the first line in memory.
+    pub fn first(&self) -> u64 {
+        self.lines.first()
+    }
+
+    /// The run index of the next line.
     pub fn next(&self) -> u64 {
-        self.first + self.lines.len() as u64
+        self.lines.total()
+    }
+
+    /// The number of lines in memory.
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Appends a line that starts with `style` and shows `columns` characters.
+    pub fn push(&mut self, line: &OutputLine, style: Style, columns: usize) {
+        let columns = columns.min(u32::MAX as usize) as u32;
+        self.lines
+            .push(&line.text, line.stderr, LineStart { style, columns });
+    }
+
+    /// The style at the start of a row, its text with escape sequences, and whether it
+    /// came from stderr.
+    pub fn row(&self, row: usize) -> Option<(Style, &str, bool)> {
+        let line = self.lines.line(row)?;
+        Some((line.meta.style, line.text, line.stderr))
+    }
+
+    fn plain(&self, line: u64) -> String {
+        self.row(line.saturating_sub(self.first()) as usize)
+            .map(|(mut style, text, _)| {
+                let segments = style.parse_line(text);
+                segments.into_iter().map(|segment| segment.text).collect()
+            })
+            .unwrap_or_default()
     }
 
     fn length(&self, line: u64) -> usize {
         self.lines
-            .get(line.saturating_sub(self.first) as usize)
-            .map_or(0, |text| text.chars().count())
+            .line(line.saturating_sub(self.first()) as usize)
+            .map_or(0, |line| line.meta.columns as usize)
     }
 
     fn clamp(&self, mut position: Position) -> Position {
-        position.line = position
-            .line
-            .clamp(self.first, self.next().saturating_sub(1).max(self.first));
+        position.line = position.line.clamp(
+            self.first(),
+            self.next().saturating_sub(1).max(self.first()),
+        );
         position.column = position.column.min(self.length(position.line));
         position
     }
 
     pub fn position(&self, row: i32, column: i32) -> Position {
         self.clamp(Position {
-            line: self.first + row.max(0) as u64,
+            line: self.first() + row.max(0) as u64,
             column: column.max(0) as usize,
         })
     }
@@ -73,8 +117,33 @@ impl Selection {
         (anchor != focus).then_some((anchor.min(focus), anchor.max(focus)))
     }
 
+    /// The selected columns of a line, or -1 when none are selected.
     pub fn columns(&self, line: u64) -> (i32, i32) {
-        let Some((start, end)) = self.range() else {
+        self.columns_of(self.range(), line)
+    }
+
+    /// The rows whose highlight differs from the one that `before` had.
+    pub fn changed_rows(&self, before: Option<(Position, Position)>) -> Vec<usize> {
+        let after = self.range();
+        // Between two ranges only the lines around a moved end can change.
+        let (from, to) = match (before, after) {
+            (Some(a), Some(b)) => (
+                (a.0.line.min(b.0.line), a.0.line.max(b.0.line)),
+                (a.1.line.min(b.1.line), a.1.line.max(b.1.line)),
+            ),
+            (Some(a), None) | (None, Some(a)) => ((a.0.line, a.1.line), (a.0.line, a.1.line)),
+            (None, None) => return Vec::new(),
+        };
+        let lines = (from.0..=from.1).chain(to.0.max(from.1 + 1)..=to.1);
+        lines
+            .filter(|&line| line >= self.first() && line < self.next())
+            .filter(|&line| self.columns_of(before, line) != self.columns_of(after, line))
+            .map(|line| (line - self.first()) as usize)
+            .collect()
+    }
+
+    fn columns_of(&self, range: Option<(Position, Position)>, line: u64) -> (i32, i32) {
+        let Some((start, end)) = range else {
             return (-1, -1);
         };
         if line < start.line || line > end.line || (line == end.line && end.column == 0) {
@@ -91,11 +160,7 @@ impl Selection {
 
     pub fn word(&mut self, position: Position) {
         let position = self.clamp(position);
-        let chars: Vec<char> = self
-            .lines
-            .get((position.line - self.first) as usize)
-            .map(|line| line.chars().collect())
-            .unwrap_or_default();
+        let chars: Vec<char> = self.plain(position.line).chars().collect();
         if chars.is_empty() {
             self.start(position);
             return;
@@ -135,11 +200,11 @@ impl Selection {
     }
 
     pub fn all(&mut self) {
-        if self.lines.is_empty() {
+        if self.lines.len() == 0 {
             return;
         }
         self.start(Position {
-            line: self.first,
+            line: self.first(),
             column: 0,
         });
         let line = self.next() - 1;
@@ -150,17 +215,17 @@ impl Selection {
     }
 
     pub fn key(&mut self, key: &str) {
-        if self.lines.is_empty() {
+        if self.lines.len() == 0 {
             return;
         }
         let mut position = self.focus.unwrap_or(Position {
-            line: self.first,
+            line: self.first(),
             column: 0,
         });
         self.anchor.get_or_insert(position);
         match key {
             "left" if position.column > 0 => position.column -= 1,
-            "left" if position.line > self.first => {
+            "left" if position.line > self.first() => {
                 position.line -= 1;
                 position.column = self.length(position.line);
             }
@@ -180,15 +245,12 @@ impl Selection {
 
     pub fn focus_row(&self) -> i32 {
         self.focus
-            .map_or(-1, |p| p.line.saturating_sub(self.first) as i32)
+            .map_or(-1, |p| p.line.saturating_sub(self.first()) as i32)
     }
 
     pub fn trim(&mut self, limit: usize) {
-        while self.lines.len() > limit {
-            self.lines.pop_front();
-            self.first += 1;
-        }
-        if self.lines.is_empty() {
+        self.lines.trim(limit);
+        if self.lines.len() == 0 {
             self.anchor = None;
             self.focus = None;
             return;
@@ -197,9 +259,9 @@ impl Selection {
         for anchor in [true, false] {
             let endpoint = if anchor { self.anchor } else { self.focus };
             let endpoint = endpoint.map(|p| {
-                self.clamp(if p.line < self.first {
+                self.clamp(if p.line < self.first() {
                     Position {
-                        line: self.first,
+                        line: self.first(),
                         column: 0,
                     }
                 } else {
@@ -231,7 +293,7 @@ impl Selection {
                 } else {
                     self.length(line)
                 };
-                self.lines[(line - self.first) as usize]
+                self.plain(line)
                     .chars()
                     .skip(from)
                     .take(to.saturating_sub(from))
@@ -247,13 +309,16 @@ mod tests {
     use super::*;
 
     fn output() -> Selection {
-        Selection {
-            first: 40,
-            lines: ["alpha βeta", "C:\\src\\my-app.rs ready", "done"]
-                .map(String::from)
-                .into(),
-            ..Selection::default()
+        let mut selection = Selection::default();
+        selection.reset(40);
+        for text in ["alpha βeta", "C:\\src\\my-app.rs ready", "done"] {
+            let line = OutputLine {
+                text: text.into(),
+                stderr: false,
+            };
+            selection.push(&line, Style::default(), text.chars().count());
         }
+        selection
     }
 
     #[test]
@@ -268,6 +333,21 @@ mod tests {
         selection.extend(start);
         assert_eq!(selection.text(), expected);
         assert_eq!(selection.columns(41), (0, 22));
+    }
+
+    #[test]
+    fn only_rows_with_another_highlight_change() {
+        let mut selection = output();
+        selection.start(selection.position(0, 2));
+        selection.extend(selection.position(1, 4));
+        let before = selection.range();
+        assert_eq!(selection.changed_rows(None), [0, 1]);
+        assert!(selection.changed_rows(before).is_empty());
+        selection.extend(selection.position(2, 1));
+        assert_eq!(selection.changed_rows(before), [1, 2]);
+        let before = selection.range();
+        selection.clear();
+        assert_eq!(selection.changed_rows(before), [0, 1, 2]);
     }
 
     #[test]
