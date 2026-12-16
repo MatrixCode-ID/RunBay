@@ -47,18 +47,20 @@ impl Controller {
         }
     }
 
-    pub(super) fn bind_selection(self: &Rc<Self>) {
-        let bind = |bridge: OutputBridge<'_>| {
-            let weak = Rc::downgrade(self);
-            bridge.on_selection_event(move |popup, kind, row, column, shift| {
-                if let Some(controller) = weak.upgrade() {
-                    controller.selection_event(popup, &kind, row, column, shift);
-                }
-            });
-        };
-        bind(self.ui().global::<OutputBridge>());
-        bind(self.modes.compact.global::<OutputBridge>());
-        bind(self.modes.popup.global::<OutputBridge>());
+    /// Connects the selection and the console theme button of one window's output.
+    pub(super) fn bind_output_bridge(self: &Rc<Self>, bridge: OutputBridge<'_>) {
+        let weak = Rc::downgrade(self);
+        bridge.on_selection_event(move |popup, kind, row, column, shift| {
+            if let Some(controller) = weak.upgrade() {
+                controller.selection_event(popup, &kind, row, column, shift);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        bridge.on_cycle_console_theme(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.cycle_console_theme();
+            }
+        });
     }
 
     fn selection_event(&self, popup: bool, kind: &str, row: i32, column: i32, shift: bool) {
@@ -136,13 +138,10 @@ impl Controller {
             model.set_row_data(index, row);
         }
         if popup {
-            for window in [
-                self.modes.compact.global::<OutputBridge>(),
-                self.modes.popup.global::<OutputBridge>(),
-            ] {
-                window.set_popup_selected(selected);
-                window.set_popup_focus(focus);
-            }
+            self.each_mini_output(|bridge| {
+                bridge.set_popup_selected(selected);
+                bridge.set_popup_focus(focus);
+            });
         } else {
             let ui = self.ui();
             let bridge = ui.global::<OutputBridge>();

@@ -54,10 +54,7 @@ impl AgentUi for UiAgent {
     fn agents_changed(&self, agents: Vec<String>) {
         let _ = slint::invoke_from_event_loop(move || {
             with_controller(|c| {
-                c.ui().set_agents(agents.join(", ").into());
-                c.each_mini(|g| g.set_agents(agents.join(", ").into()));
-                c.state.borrow_mut().agents = agents;
-                c.refresh_tray();
+                c.show_agents(agents);
             })
         });
     }
@@ -209,6 +206,14 @@ impl Controller {
         }
         self.show_confirmation();
         self.end_full_for_dialog();
+    }
+
+    /// Shows the connected agents in every window and the tray.
+    pub(super) fn show_agents(&self, agents: Vec<String>) {
+        self.ui().set_agents(agents.join(", ").into());
+        self.each_mini(|g| g.set_agents(agents.join(", ").into()));
+        self.state.borrow_mut().agents = agents;
+        self.refresh_tray();
     }
 
     pub(super) fn agent_changed(&self, description: String, undo: Option<Undo>) {

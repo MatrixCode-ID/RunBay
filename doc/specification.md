@@ -799,6 +799,9 @@ with the `--autostart` argument; turning it off removes the value. With
   native window with the same position, size, maximized state, theme, always on top,
   and taskbar setting. Its content is kept: the page, unsaved editor input, scroll
   positions, and the output selection.
+- The Compact window, the floating icon, and the icon popup are created when they are
+  needed for the first time and then get the complete current state. A session that
+  stays in Full never creates them.
 - Exiting with active runs → dialog: *Stop all and exit* / *Cancel*.
 
 ## 10. Single instance

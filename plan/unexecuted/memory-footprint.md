@@ -284,25 +284,25 @@ Filled in during execution. One table per renderer, in MB, working set / private
 
 | Scenario | Baseline | Step 5 | Step 6 | Step 7 | Step 8 | Target |
 | --- | --- | --- | --- | --- | --- | --- |
-| Full without output | 172.9 / 371.3 | 170.9 / 358.3 | | | | |
-| Full with 10,000 lines | 167.1 / 342.5 | 164.9 / 342.4 | | | | |
-| Compact | 167.3 / 361.5 | 167.4 / 355 | | | | |
-| Icon | 164.1 / 360.1 | 164.3 / 349.6 | | | | |
-| Hidden to the tray | 172.8 / 371.3 | 152.6 / 315.2 | | | | |
-| Full after all modes | 143.8 / 336.8 | 131.7 / 247.2 | | | | |
-| 10 apps x 5 finished runs | 225.5 / 387.3 | 226 / 387.5 | | | | |
+| Full without output | 172.9 / 371.3 | 170.9 / 358.3 | 114.2 / 227 | | | |
+| Full with 10,000 lines | 167.1 / 342.5 | 164.9 / 342.4 | 111.8 / 213.4 | | | |
+| Compact | 167.3 / 361.5 | 167.4 / 355 | 136.6 / 276.8 | | | |
+| Icon | 164.1 / 360.1 | 164.3 / 349.6 | 132.5 / 270.8 | | | |
+| Hidden to the tray | 172.8 / 371.3 | 152.6 / 315.2 | 68 / 159.4 | | | |
+| Full after all modes | 143.8 / 336.8 | 131.7 / 247.2 | 119.5 / 231.9 | | | |
+| 10 apps x 5 finished runs | 225.5 / 387.3 | 226 / 387.5 | 180.8 / 268.3 | | | |
 
 ### Software
 
 | Scenario | Baseline | Step 5 | Step 6 | Step 7 | Step 8 | Target |
 | --- | --- | --- | --- | --- | --- | --- |
-| Full without output | 30 / 8.7 | 29.8 / 8.6 | | | | |
-| Full with 10,000 lines | 46.9 / 21.6 | 46.3 / 21 | | | | |
-| Compact | 27.2 / 5.9 | 27.1 / 5.8 | | | | |
-| Icon | 26 / 5.2 | 26 / 5.2 | | | | |
-| Hidden to the tray | 30.1 / 8.8 | 26.8 / 5.4 | | | | |
-| Full after all modes | 31.5 / 10 | 31.3 / 9.1 | | | | |
-| 10 apps x 5 finished runs | 114.4 / 97.7 | 114.3 / 97.3 | | | | |
+| Full without output | 30 / 8.7 | 29.8 / 8.6 | 28.9 / 8.3 | | | |
+| Full with 10,000 lines | 46.9 / 21.6 | 46.3 / 21 | 45.7 / 21.1 | | | |
+| Compact | 27.2 / 5.9 | 27.1 / 5.8 | 26.8 / 5.8 | | | |
+| Icon | 26 / 5.2 | 26 / 5.2 | 25.1 / 5 | | | |
+| Hidden to the tray | 30.1 / 8.8 | 26.8 / 5.4 | 25.9 / 5.3 | | | |
+| Full after all modes | 31.5 / 10 | 31.3 / 9.1 | 31.1 / 8.9 | | | |
+| 10 apps x 5 finished runs | 114.4 / 97.7 | 114.3 / 97.3 | 116.6 / 101.1 | | | |
 
 ## 8. Risks and fallbacks
 

@@ -83,19 +83,7 @@ impl Controller {
             ConsoleThemePref::Dark => 2,
         };
         let ui = self.ui();
-        ui.global::<crate::Theme>().set_console_mode(mode);
-        self.modes
-            .compact
-            .global::<crate::Theme>()
-            .set_console_mode(mode);
-        self.modes
-            .icon
-            .global::<crate::Theme>()
-            .set_console_mode(mode);
-        self.modes
-            .popup
-            .global::<crate::Theme>()
-            .set_console_mode(mode);
+        self.each_theme(|theme| theme.set_console_mode(mode));
         ui.global::<SettingsBridge>().set_console_theme_index(mode);
     }
 
@@ -255,26 +243,19 @@ impl Controller {
         self.report(result);
     }
 
+    /// Moves the console theme from Follow UI to Light, Dark, and back.
+    pub(super) fn cycle_console_theme(&self) {
+        let mut settings = self.settings().read().unwrap().clone();
+        settings.console_theme = match settings.console_theme {
+            ConsoleThemePref::Follow => ConsoleThemePref::Light,
+            ConsoleThemePref::Light => ConsoleThemePref::Dark,
+            ConsoleThemePref::Dark => ConsoleThemePref::Follow,
+        };
+        self.apply_settings(settings);
+    }
+
     pub(super) fn bind_settings(self: &Rc<Self>) {
         let ui = self.ui();
-        for bridge in [
-            ui.global::<crate::OutputBridge>(),
-            self.modes.compact.global::<crate::OutputBridge>(),
-            self.modes.popup.global::<crate::OutputBridge>(),
-        ] {
-            let weak = Rc::downgrade(self);
-            bridge.on_cycle_console_theme(move || {
-                if let Some(c) = weak.upgrade() {
-                    let mut settings = c.settings().read().unwrap().clone();
-                    settings.console_theme = match settings.console_theme {
-                        ConsoleThemePref::Follow => ConsoleThemePref::Light,
-                        ConsoleThemePref::Light => ConsoleThemePref::Dark,
-                        ConsoleThemePref::Dark => ConsoleThemePref::Follow,
-                    };
-                    c.apply_settings(settings);
-                }
-            });
-        }
         let g = ui.global::<SettingsBridge>();
         let weak = Rc::downgrade(self);
         g.on_detect_clients(move || {

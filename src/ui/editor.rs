@@ -1439,42 +1439,7 @@ mod tests {
         });
         ui.invoke_set_theme(1);
         let folder = tempfile::tempdir().unwrap();
-        let store = crate::data::Store::open(folder.path()).unwrap();
-        let settings =
-            std::sync::Arc::new(std::sync::RwLock::new(crate::data::Settings::default()));
-        let manager = crate::runner::RunManager::new(store.clone(), 1000);
-        let host = crate::ipc::host::Host::new(
-            store.clone(),
-            manager.clone(),
-            settings.clone(),
-            std::sync::Arc::new(crate::ui::agent::HeadlessAgent),
-        );
-        let controller = Rc::new(Controller {
-            window: ui.as_weak(),
-            runtime: RefCell::new(host.profiles.current()),
-            profile_ui: RefCell::new(Default::default()),
-            host,
-            state: RefCell::new(super::super::State::default()),
-            editor: RefCell::new(None),
-            tray: RefCell::new(None),
-            modes: super::super::modes::ModeWindows {
-                compact: crate::CompactWindow::new().unwrap(),
-                icon: crate::IconWindow::new().unwrap(),
-                popup: crate::IconPopup::new().unwrap(),
-            },
-            icon_timer: RefCell::new(None),
-            popup_timer: RefCell::new(None),
-            update: RefCell::new(super::super::updates::UpdateUi::default()),
-            update_timer: RefCell::new(None),
-            clock_timer: RefCell::new(None),
-            renderer: super::super::renderer::Session::new(
-                crate::data::Renderer::Software,
-                None,
-                super::super::renderer::StartMarker::new(folder.path()),
-            ),
-            pending_front: std::cell::Cell::new(None),
-            restart_args: Vec::new(),
-        });
+        let controller = Controller::for_test(&ui, folder.path());
         controller.bind_editor();
         ui.show().unwrap();
         ui.set_page("settings".into());
@@ -1550,7 +1515,7 @@ mod tests {
         assert_eq!(bridge.get_error(), "");
 
         // Exercise real icon hit targets and persistence through the controller.
-        controller.bind_app_drag();
+        controller.bind_app_drag(ui.global());
         let settings = crate::data::Settings::default();
         for (index, name) in ["Alpha", "Beta", "Gamma"].into_iter().enumerate() {
             let mut app = AppDef::new(&name.to_lowercase(), name, &settings);
@@ -1650,11 +1615,20 @@ mod tests {
         // The second card shifts down by 8 px because the first now has a chip.
         assert!((more_x(icon_centers[0]) - more_x(icon_centers[1] + 8.0)).abs() < 1.0);
 
-        controller.modes.compact.invoke_set_theme(1);
-        controller.modes.popup.invoke_set_theme(1);
-        controller.modes.compact.show().unwrap();
-        controller.modes.popup.show().unwrap();
-        for index in [1, 3] {
+        for surface in [
+            super::super::modes::Surface::Compact,
+            super::super::modes::Surface::Popup,
+        ] {
+            assert!(controller.ensure_window(surface));
+        }
+        ui.invoke_set_theme(1);
+        let compact = controller.modes.compact().unwrap();
+        let popup = controller.modes.popup().unwrap();
+        compact.invoke_set_theme(1);
+        popup.invoke_set_theme(1);
+        compact.show().unwrap();
+        popup.show().unwrap();
+        for index in [1, 2] {
             let window = TEST_WINDOWS.with(|windows| windows.borrow()[index].clone());
             window.set_size(PhysicalSize::new(360, 420));
             let draw = || {
@@ -1744,7 +1718,8 @@ mod tests {
         let mini = || {
             controller
                 .modes
-                .compact
+                .compact()
+                .unwrap()
                 .global::<crate::MiniBridge>()
                 .get_apps()
                 .row_count()
@@ -1766,7 +1741,8 @@ mod tests {
             assert_eq!(
                 controller
                     .modes
-                    .popup
+                    .popup()
+                    .unwrap()
                     .global::<crate::MiniBridge>()
                     .get_apps()
                     .row_count(),

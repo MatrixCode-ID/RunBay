@@ -38,7 +38,9 @@ pub(super) fn chrome_event(kind: Kind, event: Event) {
                     ui.set_max_pressed(a.pressed);
                 }
                 Kind::Compact => {
-                    let ui = &c.modes.compact;
+                    let Some(ui) = c.modes.compact() else {
+                        return;
+                    };
                     ui.set_window_active(a.active);
                     ui.set_window_maximized(a.maximized);
                     ui.set_max_hover(a.hover);
@@ -50,35 +52,29 @@ pub(super) fn chrome_event(kind: Kind, event: Event) {
 }
 
 impl Controller {
-    pub(super) fn bind_action_trees(self: &Rc<Self>) {
-        for bridge in [
-            self.ui().global::<crate::ActionTreeBridge>(),
-            self.modes.compact.global::<crate::ActionTreeBridge>(),
-            self.modes.popup.global::<crate::ActionTreeBridge>(),
-        ] {
-            let weak = Rc::downgrade(self);
-            bridge.on_toggle(move |app, folder| {
-                if let Some(c) = weak.upgrade()
-                    && let Some(crate::data::EntryKey::Folder(path)) =
-                        convert::parse_entry_key(&folder)
-                {
-                    c.toggle_action_folder(&app, &path);
+    /// Connects the action trees of one window.
+    pub(super) fn bind_action_tree(self: &Rc<Self>, bridge: crate::ActionTreeBridge<'_>) {
+        let weak = Rc::downgrade(self);
+        bridge.on_toggle(move |app, folder| {
+            if let Some(c) = weak.upgrade()
+                && let Some(crate::data::EntryKey::Folder(path)) = convert::parse_entry_key(&folder)
+            {
+                c.toggle_action_folder(&app, &path);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        bridge.on_filter(move |app, text| {
+            if let Some(c) = weak.upgrade() {
+                let old = c
+                    .state
+                    .borrow_mut()
+                    .action_filters
+                    .insert(app.to_string(), text.to_string());
+                if old.as_deref().unwrap_or_default() != text.as_str() {
+                    c.refresh_action_tree(&app);
                 }
-            });
-            let weak = Rc::downgrade(self);
-            bridge.on_filter(move |app, text| {
-                if let Some(c) = weak.upgrade() {
-                    let old = c
-                        .state
-                        .borrow_mut()
-                        .action_filters
-                        .insert(app.to_string(), text.to_string());
-                    if old.as_deref().unwrap_or_default() != text.as_str() {
-                        c.refresh_action_tree(&app);
-                    }
-                }
-            });
-        }
+            }
+        });
     }
 
     pub(super) fn toggle_action_folder(&self, app: &str, folder: &str) {
@@ -126,20 +122,13 @@ impl Controller {
         rows.set_row_data(index, updated);
     }
 
-    /// Apply native policy only once the backend has actually created each HWND.
-    pub(super) fn bind_native_windows(&self) {
-        for surface in [
-            Surface::Full,
-            Surface::Compact,
-            Surface::Icon,
-            Surface::Popup,
-        ] {
-            self.with_window(surface, |window| {
-                super::native::on_created(window, move |hwnd| {
-                    with_controller(|c| c.native_created(surface, hwnd));
-                });
+    /// Apply native policy only once the backend has actually created the HWND.
+    pub(super) fn bind_native_window(&self, surface: Surface) {
+        self.with_window(surface, |window| {
+            super::native::on_created(window, move |hwnd| {
+                with_controller(|c| c.native_created(surface, hwnd));
             });
-        }
+        });
     }
 
     pub(super) fn restore_full_maximized(&self) {
@@ -166,7 +155,9 @@ impl Controller {
                 },
             ),
             Kind::Compact => {
-                let compact = &self.modes.compact;
+                let Some(compact) = self.modes.compact() else {
+                    return;
+                };
                 (
                     compact.window(),
                     Metrics {
@@ -183,13 +174,12 @@ impl Controller {
     }
 
     pub(super) fn caption_minimize(&self, kind: Kind) {
-        let ui = self.ui();
         let settings = self.settings().read().unwrap().clone();
-        let (window, visible) = match kind {
-            Kind::Full => (ui.window(), settings.taskbar_full),
-            Kind::Compact => (self.modes.compact.window(), settings.taskbar_compact),
+        let (surface, visible) = match kind {
+            Kind::Full => (Surface::Full, settings.taskbar_full),
+            Kind::Compact => (Surface::Compact, settings.taskbar_compact),
         };
-        if let Some(hwnd) = convert::hwnd(window) {
+        if let Some(hwnd) = self.native_handle(surface) {
             chrome::minimize(hwnd, visible);
         }
     }
@@ -434,22 +424,14 @@ impl Controller {
         self.report(result);
     }
 
-    /// Connects icon drag-and-drop in every app list to the persisted app order.
-    pub(super) fn bind_app_drag(self: &Rc<Self>) {
-        let ui = self.ui();
-        for drag in [
-            ui.global::<crate::AppDrag>(),
-            self.modes.compact.global::<crate::AppDrag>(),
-            self.modes.icon.global::<crate::AppDrag>(),
-            self.modes.popup.global::<crate::AppDrag>(),
-        ] {
-            let weak = Rc::downgrade(self);
-            drag.on_reordered(move |source, target, after| {
-                if let Some(c) = weak.upgrade() {
-                    c.reorder_app(&source, &target, after);
-                }
-            });
-        }
+    /// Connects icon drag-and-drop in an app list to the persisted app order.
+    pub(super) fn bind_app_drag(self: &Rc<Self>, drag: crate::AppDrag<'_>) {
+        let weak = Rc::downgrade(self);
+        drag.on_reordered(move |source, target, after| {
+            if let Some(c) = weak.upgrade() {
+                c.reorder_app(&source, &target, after);
+            }
+        });
     }
 
     /// Inserts a dragged app before or after another app in the same group.

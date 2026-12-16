@@ -1,10 +1,11 @@
 //! Display modes: switching between Full, Compact, and Icon, their window positions,
 //! always on top, the floating icon's drag and edge snap, and the per-app output popup.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
 
 use super::{Controller, convert, with_controller};
 use crate::ansi::AnsiParser;
@@ -12,13 +13,33 @@ use crate::data::{IconSize, Mode, WindowRect, WindowState};
 use crate::platform::chrome::{self, Kind};
 use crate::platform::{self, monitors};
 use crate::runner::{OutputLine, RunRequest};
-use crate::{CompactWindow, IconPopup, IconWindow, MiniBridge, OutputRow};
+use crate::{CompactWindow, IconPopup, IconWindow, MiniBridge, OutputBridge, OutputRow};
 
-/// The Compact and Icon windows (created once, shown when their mode is active).
+/// The Compact and Icon windows. Each is created when it is first needed and then kept;
+/// updates reach only the windows that exist, and a new window receives the complete
+/// current state from `Controller::ensure_window`.
+#[derive(Default)]
 pub struct ModeWindows {
-    pub compact: CompactWindow,
-    pub icon: IconWindow,
-    pub popup: IconPopup,
+    compact: OnceCell<CompactWindow>,
+    icon: OnceCell<IconWindow>,
+    popup: OnceCell<IconPopup>,
+}
+
+impl ModeWindows {
+    /// The Compact window, when it was needed before.
+    pub fn compact(&self) -> Option<&CompactWindow> {
+        self.compact.get()
+    }
+
+    /// The floating icon, when it was needed before.
+    pub fn icon(&self) -> Option<&IconWindow> {
+        self.icon.get()
+    }
+
+    /// The Icon popup, when it was needed before.
+    pub fn popup(&self) -> Option<&IconPopup> {
+        self.popup.get()
+    }
 }
 
 /// One of RunBay's native windows.
@@ -37,6 +58,18 @@ pub struct PopupState {
     pub output: Rc<VecModel<OutputRow>>,
     pub parser: AnsiParser,
     pub selection: super::selection::Selection,
+    /// Changes whenever another run is opened.
+    pub generation: i32,
+}
+
+impl PopupState {
+    /// The length of the longest line.
+    fn columns(&self) -> i32 {
+        slint::Model::iter(&*self.output)
+            .map(|row| row.plain_text.chars().count())
+            .max()
+            .unwrap_or(0) as i32
+    }
 }
 
 /// Edge snapping of the floating icon: the nearest left or right edge of the work area of
@@ -100,11 +133,103 @@ pub(super) fn window_rect(window: &slint::Window) -> WindowRect {
 }
 
 impl Controller {
-    /// Calls `f` with the shared data global of the Compact and the Icon window.
+    /// Calls `f` with the shared data global of the existing Compact and Icon windows.
     pub(super) fn each_mini(&self, f: impl Fn(MiniBridge<'_>)) {
-        f(self.modes.compact.global::<MiniBridge>());
-        f(self.modes.icon.global::<MiniBridge>());
-        f(self.modes.popup.global::<MiniBridge>());
+        if let Some(window) = self.modes.compact() {
+            f(window.global());
+        }
+        if let Some(window) = self.modes.icon() {
+            f(window.global());
+        }
+        if let Some(window) = self.modes.popup() {
+            f(window.global());
+        }
+    }
+
+    /// Calls `f` with the output global of the existing Compact window and Icon popup.
+    pub(super) fn each_mini_output(&self, f: impl Fn(OutputBridge<'_>)) {
+        if let Some(window) = self.modes.compact() {
+            f(window.global());
+        }
+        if let Some(window) = self.modes.popup() {
+            f(window.global());
+        }
+    }
+
+    /// Creates a window when it is needed for the first time, connects its callbacks, and
+    /// gives it the complete current state. Returns whether the window exists.
+    pub(super) fn ensure_window(&self, surface: Surface) -> bool {
+        let Some(this) = self.this.upgrade() else {
+            return false;
+        };
+        let created = match surface {
+            Surface::Full => return true,
+            Surface::Compact if self.modes.compact().is_some() => return true,
+            Surface::Icon if self.modes.icon().is_some() => return true,
+            Surface::Popup if self.modes.popup().is_some() => return true,
+            Surface::Compact => CompactWindow::new().map(|window| {
+                this.bind_compact(&window);
+                let _ = self.modes.compact.set(window);
+            }),
+            Surface::Icon => IconWindow::new().map(|window| {
+                this.bind_icon(&window);
+                let _ = self.modes.icon.set(window);
+            }),
+            Surface::Popup => IconPopup::new().map(|window| {
+                this.bind_popup(&window);
+                let _ = self.modes.popup.set(window);
+            }),
+        };
+        if let Err(e) = created {
+            log::error!("cannot create a window: {e}");
+            return false;
+        }
+        self.bind_native_window(surface);
+        self.fill_mode_window(surface);
+        true
+    }
+
+    /// Gives a new window everything that the others received through updates. The Full
+    /// window always exists and holds the shared values.
+    fn fill_mode_window(&self, surface: Surface) {
+        self.apply_theme();
+        self.apply_mode_settings();
+        let ui = self.ui();
+        self.each_mini(|g| {
+            g.set_version(crate::VERSION.into());
+            g.set_apps(ui.get_apps());
+            g.set_agents(ui.get_agents());
+            g.set_update_badge(ui.get_update_badge());
+            g.set_snackbar(ui.get_snackbar());
+            g.set_snackbar_undo(ui.get_snackbar_undo());
+        });
+        self.refresh_popup_header();
+        self.refresh_selection(true);
+        let (columns, generation) = {
+            let state = self.state.borrow();
+            (state.popup.columns(), state.popup.generation)
+        };
+        self.each_mini(|g| g.set_output_columns(columns));
+        self.each_mini_output(|g| g.set_popup_generation(generation));
+        self.fill_profile_bridge(surface);
+        self.refresh_icon_status();
+        self.sync_clock();
+    }
+
+    /// Shows the aggregated status on the floating icon.
+    pub(super) fn refresh_icon_status(&self) {
+        let Some(icon) = self.modes.icon() else {
+            return;
+        };
+        let agent = self
+            .manager()
+            .active()
+            .iter()
+            .any(|run| run.info().agent.is_some());
+        let state = self.state.borrow();
+        icon.set_status(state.aggregate.as_str().into());
+        icon.set_status_busy(state.aggregate_busy);
+        icon.set_status_agent(agent);
     }
 
     /// Switches to `mode` and shows its window.
@@ -160,9 +285,15 @@ impl Controller {
         match mode {
             Mode::Full => self.focus_full(),
             Mode::Compact => {
-                let window = self.modes.compact.window();
+                self.ensure_window(Surface::Compact);
+                let Some(compact) = self.modes.compact() else {
+                    return self.focus_full();
+                };
+                let window = compact.window();
                 if !window.is_visible() {
-                    let rect = state.compact.unwrap_or_else(|| self.default_compact_rect());
+                    let rect = state
+                        .compact
+                        .unwrap_or_else(|| self.default_compact_rect(window.scale_factor()));
                     let rect = monitors::fit(rect, &monitors::work_areas());
                     window.set_position(PhysicalPosition::new(rect.x, rect.y));
                     window.set_size(PhysicalSize::new(rect.width, rect.height));
@@ -172,9 +303,13 @@ impl Controller {
                 self.bring_to_front(Surface::Compact);
             }
             Mode::Icon => {
-                let window = self.modes.icon.window();
+                self.ensure_window(Surface::Icon);
+                let Some(icon) = self.modes.icon() else {
+                    return self.focus_full();
+                };
+                let window = icon.window();
                 if !window.is_visible() {
-                    let px = self.icon_physical_size();
+                    let px = self.icon_physical_size(window);
                     let rect = state.icon.unwrap_or_else(|| self.default_icon_rect(px));
                     let (rect, right) = snap(
                         WindowRect {
@@ -195,9 +330,9 @@ impl Controller {
         }
     }
 
-    fn icon_physical_size(&self) -> u32 {
+    fn icon_physical_size(&self, window: &slint::Window) -> u32 {
         let logical = self.settings().read().unwrap().icon_size.px() as f32;
-        (logical * self.modes.icon.window().scale_factor()).round() as u32
+        (logical * window.scale_factor()).round() as u32
     }
 
     fn primary_area(&self) -> monitors::Area {
@@ -207,9 +342,8 @@ impl Controller {
             .unwrap_or((0, 0, 1280, 720))
     }
 
-    fn default_compact_rect(&self) -> WindowRect {
+    fn default_compact_rect(&self, scale: f32) -> WindowRect {
         let (_, _, r, b) = self.primary_area();
-        let scale = self.modes.compact.window().scale_factor();
         let (w, h) = ((360.0 * scale) as i32, (420.0 * scale) as i32);
         WindowRect {
             x: r - w - 24,
@@ -243,10 +377,16 @@ impl Controller {
     /// Applies always on top and the icon size to the mode windows.
     pub(super) fn apply_mode_settings(&self) {
         let s = self.settings().read().unwrap().clone();
-        self.modes.compact.set_pinned(s.always_on_top_compact);
-        self.modes.icon.set_pinned(s.always_on_top_icon);
-        self.modes.popup.set_pinned(s.always_on_top_icon);
-        self.modes.icon.set_size(s.icon_size.px() as f32);
+        if let Some(compact) = self.modes.compact() {
+            compact.set_pinned(s.always_on_top_compact);
+        }
+        if let Some(icon) = self.modes.icon() {
+            icon.set_pinned(s.always_on_top_icon);
+            icon.set_size(s.icon_size.px() as f32);
+        }
+        if let Some(popup) = self.modes.popup() {
+            popup.set_pinned(s.always_on_top_icon);
+        }
         self.apply_taskbar_buttons();
     }
 
@@ -254,16 +394,11 @@ impl Controller {
     /// every show, because the windowing backend may restore its own extended style.
     pub(super) fn apply_taskbar_buttons(&self) {
         let s = self.settings().read().unwrap().clone();
-        let ui = self.ui();
-        for (window, visible, kind) in [
-            (ui.window(), s.taskbar_full, Kind::Full),
-            (
-                self.modes.compact.window(),
-                s.taskbar_compact,
-                Kind::Compact,
-            ),
+        for (surface, visible, kind) in [
+            (Surface::Full, s.taskbar_full, Kind::Full),
+            (Surface::Compact, s.taskbar_compact, Kind::Compact),
         ] {
-            if let Some(hwnd) = convert::hwnd(window) {
+            if let Some(hwnd) = self.native_handle(surface) {
                 if kind == Kind::Full {
                     self.install_full_chrome(hwnd);
                 } else {
@@ -279,16 +414,16 @@ impl Controller {
 
     /// Records the rectangles of the visible Compact and Icon windows.
     pub(super) fn save_mode_windows(&self, state: &mut WindowState) {
-        if let Some((rect, _)) = placement(self.modes.compact.window()) {
+        if let Some(Some((rect, _))) = self.with_window(Surface::Compact, placement) {
             state.compact = Some(rect);
         }
-        if let Some((rect, _)) = placement(self.modes.icon.window()) {
+        if let Some(Some((rect, _))) = self.with_window(Surface::Icon, placement) {
             state.icon = Some(rect);
         }
     }
 
     /// Shows the output of an app's last run in the popup.
-    fn open_output(&self, app_id: &str, run: &str) {
+    pub(super) fn open_output(&self, app_id: &str, run: &str) {
         let run_id = (!run.is_empty()).then(|| run.to_owned()).or_else(|| {
             self.manager()
                 .last_for_app(app_id)
@@ -331,15 +466,12 @@ impl Controller {
             st.popup.parser = AnsiParser::new();
             st.popup.selection.reset(first);
             st.popup.output.set_vec(Vec::new());
+            st.popup.generation = st.popup.generation.wrapping_add(1);
         }
         self.append_popup_lines(&lines);
         self.refresh_popup_header();
-        for bridge in [
-            self.modes.compact.global::<crate::OutputBridge>(),
-            self.modes.popup.global::<crate::OutputBridge>(),
-        ] {
-            bridge.set_popup_generation(bridge.get_popup_generation().wrapping_add(1));
-        }
+        let generation = self.state.borrow().popup.generation;
+        self.each_mini_output(|bridge| bridge.set_popup_generation(generation));
     }
 
     pub(super) fn append_popup_lines(&self, lines: &[OutputLine]) {
@@ -367,11 +499,8 @@ impl Controller {
         for _ in 0..excess {
             model.remove(0);
         }
-        let columns = slint::Model::iter(&*model)
-            .map(|row| row.plain_text.chars().count())
-            .max()
-            .unwrap_or(0);
-        self.each_mini(|bridge| bridge.set_output_columns(columns as i32));
+        let columns = self.state.borrow().popup.columns();
+        self.each_mini(|bridge| bridge.set_output_columns(columns));
         self.refresh_selection(true);
     }
 
@@ -427,7 +556,9 @@ impl Controller {
     /// Starts polling the mouse button after a press on the floating icon, so the icon
     /// snaps to the nearest edge once a drag ends.
     fn icon_pressed(&self) {
-        let start = window_rect(self.modes.icon.window());
+        let Some(start) = self.with_window(Surface::Icon, window_rect) else {
+            return;
+        };
         let timer = Rc::new(slint::Timer::default());
         let keep = Rc::downgrade(&timer);
         timer.start(
@@ -447,14 +578,15 @@ impl Controller {
     }
 
     fn icon_released(&self, start: WindowRect) {
-        let now = window_rect(self.modes.icon.window());
+        let Some(icon) = self.modes.icon() else {
+            return;
+        };
+        let now = window_rect(icon.window());
         if (now.x - start.x).abs() < 3 && (now.y - start.y).abs() < 3 {
             return;
         }
         let (rect, right) = snap(now, &monitors::work_areas());
-        self.modes
-            .icon
-            .window()
+        icon.window()
             .set_position(PhysicalPosition::new(rect.x, rect.y));
         self.state.borrow_mut().icon_right = right;
         self.save_window_state();
@@ -467,7 +599,9 @@ impl Controller {
             "pin" => self.toggle_always_on_top(),
             "profiles" => {
                 self.show_icon_popup("apps");
-                self.modes.popup.invoke_show_profile_menu();
+                if let Some(popup) = self.modes.popup() {
+                    popup.invoke_show_profile_menu();
+                }
             }
             "copy-mcp-setup" => self.copy_mcp_setup(),
             "small" | "medium" | "large" => {
@@ -479,8 +613,11 @@ impl Controller {
                 };
                 self.apply_settings(s);
                 // Re-snap so the icon stays on its edge with the new size.
-                let px = self.icon_physical_size();
-                let window = self.modes.icon.window();
+                let Some(icon) = self.modes.icon() else {
+                    return;
+                };
+                let window = icon.window();
+                let px = self.icon_physical_size(window);
                 let rect = WindowRect {
                     width: px,
                     height: px,
@@ -497,19 +634,34 @@ impl Controller {
 
     pub(super) fn bind_modes(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.modes.compact.on_cycle_theme(move || {
+        self.ui().on_switch_mode(move |mode| {
+            if let Some(c) = weak.upgrade() {
+                c.switch_mode(mode_of(&mode));
+            }
+        });
+        self.apply_mode_settings();
+    }
+
+    fn bind_compact(self: &Rc<Self>, window: &CompactWindow) {
+        self.bind_mini(window.global());
+        self.bind_output_bridge(window.global());
+        self.bind_action_tree(window.global());
+        self.bind_app_drag(window.global());
+        self.bind_profile_menu(window.global());
+        let weak = Rc::downgrade(self);
+        window.on_cycle_theme(move || {
             if let Some(c) = weak.upgrade() {
                 c.cycle_theme();
             }
         });
         let weak = Rc::downgrade(self);
-        self.modes.compact.on_caption_minimize(move || {
+        window.on_caption_minimize(move || {
             if let Some(c) = weak.upgrade() {
                 c.caption_minimize(Kind::Compact);
             }
         });
-        let ui = self.modes.compact.as_weak();
-        self.modes.compact.on_caption_close(move || {
+        let ui = window.as_weak();
+        window.on_caption_close(move || {
             if let Some(ui) = ui.upgrade()
                 && let Some(hwnd) = convert::hwnd(ui.window())
             {
@@ -517,154 +669,165 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
-        self.modes.compact.on_caption_metrics_changed(move || {
+        window.on_caption_metrics_changed(move || {
             if let Some(c) = weak.upgrade() {
                 c.sync_caption_metrics(Kind::Compact);
             }
         });
         let weak = Rc::downgrade(self);
-        self.ui().on_switch_mode(move |mode| {
-            if let Some(c) = weak.upgrade() {
-                c.switch_mode(mode_of(&mode));
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.modes.compact.on_toggle_pin(move || {
+        window.on_toggle_pin(move || {
             if let Some(c) = weak.upgrade() {
                 c.toggle_always_on_top();
             }
         });
         let weak = Rc::downgrade(self);
-        self.modes.compact.window().on_close_requested(move || {
+        window.window().on_close_requested(move || {
             if let Some(c) = weak.upgrade() {
                 c.save_window_state();
                 c.hide_native(Surface::Compact);
             }
             slint::CloseRequestResponse::KeepWindowShown
         });
+    }
+
+    fn bind_icon(self: &Rc<Self>, window: &IconWindow) {
+        self.bind_mini(window.global());
+        self.bind_app_drag(window.global());
         let weak = Rc::downgrade(self);
-        self.modes.icon.on_pressed(move || {
+        window.on_pressed(move || {
             if let Some(c) = weak.upgrade() {
                 c.icon_pressed();
             }
         });
         let weak = Rc::downgrade(self);
-        self.modes.icon.on_clicked(move || {
+        window.on_clicked(move || {
             if let Some(c) = weak.upgrade() {
                 c.toggle_icon_popup("apps");
             }
         });
         let weak = Rc::downgrade(self);
-        self.modes.icon.on_right_clicked(move || {
+        window.on_right_clicked(move || {
             if let Some(c) = weak.upgrade() {
                 c.toggle_icon_popup("menu");
             }
         });
+        window
+            .window()
+            .on_close_requested(|| slint::CloseRequestResponse::KeepWindowShown);
+    }
+
+    fn bind_popup(self: &Rc<Self>, window: &IconPopup) {
+        self.bind_mini(window.global());
+        self.bind_output_bridge(window.global());
+        self.bind_action_tree(window.global());
+        self.bind_app_drag(window.global());
+        self.bind_profile_menu(window.global());
         let weak = Rc::downgrade(self);
-        self.modes.popup.on_menu_action(move |item| {
+        window.on_menu_action(move |item| {
             if let Some(c) = weak.upgrade() {
                 c.hide_icon_popup();
                 c.icon_menu(&item);
             }
         });
         let weak = Rc::downgrade(self);
-        self.modes.popup.on_dismissed(move || {
+        window.on_dismissed(move || {
             if let Some(c) = weak.upgrade() {
                 c.hide_icon_popup();
             }
         });
-        self.modes
-            .icon
-            .window()
-            .on_close_requested(|| slint::CloseRequestResponse::KeepWindowShown);
+    }
 
-        let version = SharedString::from(crate::VERSION);
-        let bind = |g: MiniBridge<'_>| {
-            g.set_version(version.clone());
-            let weak = Rc::downgrade(self);
-            g.on_copy_mcp_setup(move || {
-                if let Some(c) = weak.upgrade() {
-                    c.copy_mcp_setup();
+    fn bind_mini(self: &Rc<Self>, g: MiniBridge<'_>) {
+        let weak = Rc::downgrade(self);
+        g.on_copy_mcp_setup(move || {
+            if let Some(c) = weak.upgrade() {
+                c.copy_mcp_setup();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_run_action(move |app, action| {
+            if let Some(c) = weak.upgrade() {
+                c.start(RunRequest::ui(&app, &action));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_open_output(move |app, run| {
+            if let Some(c) = weak.upgrade() {
+                c.open_output(&app, &run);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_stop_run(move |run| {
+            if let Some(c) = weak.upgrade() {
+                c.manager().stop(&run);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_stop_app(move |app| {
+            if let Some(c) = weak.upgrade() {
+                c.stop_app(&app);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_open_in_full(move |run| {
+            if let Some(c) = weak.upgrade() {
+                c.switch_mode(Mode::Full);
+                if !run.is_empty() {
+                    c.display(Some(run.to_string()));
+                    c.refresh_nav();
                 }
-            });
-            let weak = Rc::downgrade(self);
-            g.on_run_action(move |app, action| {
-                if let Some(c) = weak.upgrade() {
-                    c.start(RunRequest::ui(&app, &action));
-                }
-            });
-            let weak = Rc::downgrade(self);
-            g.on_open_output(move |app, run| {
-                if let Some(c) = weak.upgrade() {
-                    c.open_output(&app, &run);
-                }
-            });
-            let weak = Rc::downgrade(self);
-            g.on_stop_run(move |run| {
-                if let Some(c) = weak.upgrade() {
-                    c.manager().stop(&run);
-                }
-            });
-            let weak = Rc::downgrade(self);
-            g.on_stop_app(move |app| {
-                if let Some(c) = weak.upgrade() {
-                    c.stop_app(&app);
-                }
-            });
-            let weak = Rc::downgrade(self);
-            g.on_open_in_full(move |run| {
-                if let Some(c) = weak.upgrade() {
-                    c.switch_mode(Mode::Full);
-                    if !run.is_empty() {
-                        c.display(Some(run.to_string()));
-                        c.refresh_nav();
-                    }
-                }
-            });
-            let weak = Rc::downgrade(self);
-            g.on_switch_mode(move |mode| {
-                if let Some(c) = weak.upgrade() {
-                    c.switch_mode(mode_of(&mode));
-                }
-            });
-            let weak = Rc::downgrade(self);
-            g.on_version_clicked(move || {
-                if let Some(c) = weak.upgrade() {
-                    c.switch_mode(Mode::Full);
-                    c.show_about();
-                }
-            });
-            let weak = Rc::downgrade(self);
-            g.on_undo_clicked(move || {
-                if let Some(c) = weak.upgrade() {
-                    c.undo();
-                }
-            });
-        };
-        bind(self.modes.compact.global::<MiniBridge>());
-        bind(self.modes.icon.global::<MiniBridge>());
-        bind(self.modes.popup.global::<MiniBridge>());
-        self.apply_mode_settings();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_switch_mode(move |mode| {
+            if let Some(c) = weak.upgrade() {
+                c.switch_mode(mode_of(&mode));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_version_clicked(move || {
+            if let Some(c) = weak.upgrade() {
+                c.switch_mode(Mode::Full);
+                c.show_about();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        g.on_undo_clicked(move || {
+            if let Some(c) = weak.upgrade() {
+                c.undo();
+            }
+        });
     }
 
     /// Opens the popup next to the floating icon with `view` ("apps", "menu", or
     /// "snackbar"), or closes it when it already shows that view.
     pub(super) fn toggle_icon_popup(&self, view: &str) {
-        let popup = &self.modes.popup;
-        if popup.window().is_visible() && popup.get_view() == view {
+        if self.popup_shows(view) {
             self.hide_icon_popup();
         } else {
             self.show_icon_popup(view);
         }
     }
 
+    /// Whether the Icon popup is open with `view`.
+    pub(super) fn popup_shows(&self, view: &str) -> bool {
+        self.modes
+            .popup()
+            .is_some_and(|popup| popup.window().is_visible() && popup.get_view() == view)
+    }
+
     pub(super) fn show_icon_popup(&self, view: &str) {
-        let popup = &self.modes.popup;
+        self.ensure_window(Surface::Popup);
+        let (Some(popup), Some(icon)) = (
+            self.modes.popup(),
+            self.with_window(Surface::Icon, window_rect),
+        ) else {
+            return;
+        };
         popup.set_view(view.into());
         let scale = popup.window().scale_factor();
         let w = (popup.get_popup_width() * scale) as i32;
         let h = (popup.get_popup_height() * scale) as i32;
-        let icon = window_rect(self.modes.icon.window());
         let right = self.state.borrow().icon_right;
         let x = if right {
             icon.x - w - 4
@@ -713,11 +876,11 @@ impl Controller {
             Duration::from_millis(200),
             move || {
                 with_controller(|c| {
-                    let popup = convert::hwnd(c.modes.popup.window());
+                    let popup = c.native_handle(Surface::Popup);
                     if popup.is_none() {
                         return; // Its native window is still being created.
                     }
-                    let icon = convert::hwnd(c.modes.icon.window());
+                    let icon = c.native_handle(Surface::Icon);
                     let front = platform::foreground_window();
                     // Popup windows opened from the popup itself (menus) belong to it too.
                     if Some(front) != popup && Some(front) != icon && !platform::same_process(front)

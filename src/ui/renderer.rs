@@ -202,35 +202,58 @@ pub(super) enum ExitReason {
 }
 
 impl Controller {
-    /// Calls `f` with a native window.
+    /// Calls `f` with a window, when that window exists.
     pub(super) fn with_window<R>(
         &self,
         surface: Surface,
         f: impl FnOnce(&slint::Window) -> R,
-    ) -> R {
+    ) -> Option<R> {
         match surface {
-            Surface::Full => f(self.ui().window()),
-            Surface::Compact => f(self.modes.compact.window()),
-            Surface::Icon => f(self.modes.icon.window()),
-            Surface::Popup => f(self.modes.popup.window()),
+            Surface::Full => Some(f(self.ui().window())),
+            Surface::Compact => self.modes.compact().map(|window| f(window.window())),
+            Surface::Icon => self.modes.icon().map(|window| f(window.window())),
+            Surface::Popup => self.modes.popup().map(|window| f(window.window())),
         }
     }
 
-    /// Calls `f` with the theme of every window.
-    fn each_theme(&self, f: impl Fn(Theme<'_>)) {
+    /// The native handle of a window that is shown.
+    pub(super) fn native_handle(&self, surface: Surface) -> Option<isize> {
+        self.with_window(surface, convert::hwnd).flatten()
+    }
+
+    /// Calls `f` with the theme of every existing window.
+    pub(super) fn each_theme(&self, f: impl Fn(Theme<'_>)) {
         f(self.ui().global());
-        f(self.modes.compact.global());
-        f(self.modes.icon.global());
-        f(self.modes.popup.global());
+        if let Some(window) = self.modes.compact() {
+            f(window.global());
+        }
+        if let Some(window) = self.modes.icon() {
+            f(window.global());
+        }
+        if let Some(window) = self.modes.popup() {
+            f(window.global());
+        }
     }
 
     /// Lets the timers of a window run only while it is open.
-    pub(super) fn set_on_screen(&self, surface: Surface, shown: bool) {
+    fn set_on_screen(&self, surface: Surface, shown: bool) {
         match surface {
             Surface::Full => self.ui().global::<Theme>().set_on_screen(shown),
-            Surface::Compact => self.modes.compact.global::<Theme>().set_on_screen(shown),
-            Surface::Icon => self.modes.icon.global::<Theme>().set_on_screen(shown),
-            Surface::Popup => self.modes.popup.global::<Theme>().set_on_screen(shown),
+            Surface::Compact => {
+                if let Some(window) = self.modes.compact() {
+                    window.global::<Theme>().set_on_screen(shown);
+                }
+            }
+            Surface::Icon => {
+                if let Some(window) = self.modes.icon() {
+                    window.global::<Theme>().set_on_screen(shown);
+                }
+            }
+            Surface::Popup => {
+                if let Some(window) = self.modes.popup() {
+                    window.global::<Theme>().set_on_screen(shown);
+                }
+            }
         }
     }
 
@@ -242,7 +265,7 @@ impl Controller {
             self.refresh_renderer();
         }
         self.set_on_screen(surface, true);
-        if let Err(e) = self.with_window(surface, slint::Window::show) {
+        if let Some(Err(e)) = self.with_window(surface, slint::Window::show) {
             log::error!("cannot show a window: {e}");
             if first {
                 *self.renderer.failed.borrow_mut() = Some(e.to_string());
@@ -272,7 +295,7 @@ impl Controller {
             placement
         });
         if surface == Surface::Full
-            && let Some((_, maximized)) = placement
+            && let Some(Some((_, maximized))) = placement
         {
             self.state.borrow_mut().full_maximized = maximized;
         }
@@ -280,7 +303,7 @@ impl Controller {
 
     /// Brings a window to the front, now or when its native window is created.
     pub(super) fn bring_to_front(&self, surface: Surface) {
-        match self.with_window(surface, convert::hwnd) {
+        match self.native_handle(surface) {
             Some(hwnd) => platform::bring_to_front(hwnd),
             None => self.pending_front.set(Some(surface)),
         }

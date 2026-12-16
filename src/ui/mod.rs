@@ -17,6 +17,8 @@ mod renderer;
 mod selection;
 mod settings;
 mod updates;
+#[cfg(test)]
+mod window_tests;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -102,18 +104,15 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     let window = MainWindow::new().context("cannot create the window")?;
     window.set_version(crate::VERSION.into());
     let window_state = profiles.window_state();
-    let controller = Rc::new(Controller {
+    let controller = Rc::new_cyclic(|this| Controller {
+        this: this.clone(),
         window: window.as_weak(),
         runtime: RefCell::new(profiles.current()),
         profile_ui: RefCell::new(profiles::ProfileUi::default()),
         host: host.clone(),
         editor: RefCell::new(None),
         tray: RefCell::new(None),
-        modes: modes::ModeWindows {
-            compact: crate::CompactWindow::new().context("cannot create the Compact window")?,
-            icon: crate::IconWindow::new().context("cannot create the Icon window")?,
-            popup: crate::IconPopup::new().context("cannot create the Icon popup")?,
-        },
+        modes: modes::ModeWindows::default(),
         popup_timer: RefCell::new(None),
         update: RefCell::new(updates::UpdateUi::default()),
         update_timer: RefCell::new(None),
@@ -143,18 +142,18 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     controller.reload_apps();
     controller.bind_callbacks(&window);
     controller.bind_editor();
-    controller.bind_app_drag();
+    controller.bind_app_drag(window.global());
     controller.bind_home();
     controller.bind_groups();
-    controller.bind_action_trees();
+    controller.bind_action_tree(window.global());
     controller.bind_settings();
     controller.bind_profiles();
     controller.refresh_profiles();
     controller.bind_history();
     controller.bind_close();
-    controller.bind_native_windows();
+    controller.bind_native_window(modes::Surface::Full);
     controller.bind_modes();
-    controller.bind_selection();
+    controller.bind_output_bridge(window.global());
     controller.bind_updates();
     controller.restore_full_window();
     controller.state.borrow_mut().mode = profiles.window_state().mode;
@@ -277,6 +276,8 @@ struct State {
 }
 
 struct Controller {
+    /// This controller, for the callbacks of windows that are created later.
+    this: std::rc::Weak<Controller>,
     window: slint::Weak<MainWindow>,
     runtime: RefCell<Runtime>,
     profile_ui: RefCell<profiles::ProfileUi>,
@@ -326,13 +327,19 @@ impl Controller {
             ThemePref::Dark => 2,
         };
         ui.set_theme_mode(mode);
-        self.modes.compact.set_theme_mode(mode);
         ui.global::<crate::SettingsBridge>().set_theme_index(mode);
         ui.invoke_set_theme(mode);
         self.refresh_renderer();
-        self.modes.compact.invoke_set_theme(mode);
-        self.modes.icon.invoke_set_theme(mode);
-        self.modes.popup.invoke_set_theme(mode);
+        if let Some(compact) = self.modes.compact() {
+            compact.set_theme_mode(mode);
+            compact.invoke_set_theme(mode);
+        }
+        if let Some(icon) = self.modes.icon() {
+            icon.invoke_set_theme(mode);
+        }
+        if let Some(popup) = self.modes.popup() {
+            popup.invoke_set_theme(mode);
+        }
         self.apply_console_theme();
     }
 
@@ -573,9 +580,7 @@ impl Controller {
             g.set_snackbar_undo(false);
         });
         let icon_mode = self.state.borrow().mode == crate::data::Mode::Icon;
-        if icon_mode
-            && !(self.modes.popup.window().is_visible() && self.modes.popup.get_view() == "apps")
-        {
+        if icon_mode && !self.popup_shows("apps") {
             self.show_icon_popup("snackbar");
         }
         let weak = self.window.clone();
@@ -589,7 +594,7 @@ impl Controller {
                         g.set_snackbar(SharedString::new());
                         g.set_snackbar_undo(false);
                     });
-                    if c.modes.popup.get_view() == "snackbar" {
+                    if c.popup_shows("snackbar") {
                         c.hide_icon_popup();
                     }
                     c.state.borrow_mut().undo = None;
@@ -846,18 +851,15 @@ impl Controller {
     /// an idle RunBay neither polls nor redraws.
     fn sync_clock(&self) {
         let set_clock = {
-            let full = self.window.clone();
-            let compact = self.modes.compact.as_weak();
-            let popup = self.modes.popup.as_weak();
+            let this = self.this.clone();
             move || {
+                let Some(c) = this.upgrade() else { return };
                 let now = convert::clock_now();
-                if let Some(w) = full.upgrade() {
+                c.ui().global::<crate::Clock>().set_now(now);
+                if let Some(w) = c.modes.compact() {
                     w.global::<crate::Clock>().set_now(now);
                 }
-                if let Some(w) = compact.upgrade() {
-                    w.global::<crate::Clock>().set_now(now);
-                }
-                if let Some(w) = popup.upgrade() {
+                if let Some(w) = c.modes.popup() {
                     w.global::<crate::Clock>().set_now(now);
                 }
             }
@@ -1010,14 +1012,7 @@ impl Controller {
         self.each_mini(|g| g.set_apps(model.clone()));
         self.refresh_home();
         self.sync_clock();
-        let agent_running = self
-            .manager()
-            .active()
-            .iter()
-            .any(|r| r.info().agent.is_some());
-        self.modes.icon.set_status(aggregate.into());
-        self.modes.icon.set_status_busy(busy);
-        self.modes.icon.set_status_agent(agent_running);
+        self.refresh_icon_status();
         self.refresh_tray();
     }
 

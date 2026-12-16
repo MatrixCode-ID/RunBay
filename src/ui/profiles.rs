@@ -61,9 +61,45 @@ impl Controller {
     }
 
     fn profile_bridges(&self, f: impl Fn(ProfileBridge<'_>)) {
-        f(self.ui().global::<ProfileBridge>());
-        f(self.modes.compact.global::<ProfileBridge>());
-        f(self.modes.popup.global::<ProfileBridge>());
+        f(self.ui().global());
+        if let Some(window) = self.modes.compact() {
+            f(window.global());
+        }
+        if let Some(window) = self.modes.popup() {
+            f(window.global());
+        }
+    }
+
+    /// Copies the profile selector of the Full window to a new Compact window or popup.
+    pub(super) fn fill_profile_bridge(&self, surface: super::modes::Surface) {
+        use super::modes::Surface;
+        let bridge: ProfileBridge<'_> = match surface {
+            Surface::Compact => match self.modes.compact() {
+                Some(window) => window.global(),
+                None => return,
+            },
+            Surface::Popup => match self.modes.popup() {
+                Some(window) => window.global(),
+                None => return,
+            },
+            Surface::Full | Surface::Icon => return,
+        };
+        let ui = self.ui();
+        let full = ui.global::<ProfileBridge>();
+        bridge.set_fixed(full.get_fixed());
+        bridge.set_active_name(full.get_active_name());
+        bridge.set_names(full.get_names());
+        bridge.set_folders(full.get_folders());
+        bridge.set_menu_labels(full.get_menu_labels());
+        bridge.set_menu_details(full.get_menu_details());
+        bridge.set_active_index(full.get_active_index());
+        bridge.set_opened(full.get_opened());
+        bridge.set_selected_index(full.get_active_index().max(0));
+        bridge.set_startup_mode(full.get_startup_mode());
+        bridge.set_startup_index(full.get_startup_index());
+        bridge.set_can_restore(full.get_can_restore());
+        bridge.set_error(full.get_error());
+        bridge.set_busy(full.get_busy());
     }
 
     pub(super) fn refresh_profiles(&self) {
@@ -674,26 +710,29 @@ impl Controller {
         });
     }
 
-    pub(super) fn bind_profiles(self: &Rc<Self>) {
-        self.profile_bridges(|bridge| {
-            let weak = Rc::downgrade(self);
-            bridge.on_menu(move |index| {
-                let Some(c) = weak.upgrade() else {
-                    return;
-                };
-                let count = c.profile_ui.borrow().rows.len() as i32;
-                if let Some(id) = c.profile_id(index) {
-                    c.choose_profile(Some(&id), false);
-                } else if index == count {
-                    c.choose_profile(None, true);
-                } else if index == count + 1 {
-                    c.open_profiles(false);
-                } else if index == count + 2 {
-                    c.open_profiles(true);
-                }
-            });
+    /// Connects the profile selector of one window.
+    pub(super) fn bind_profile_menu(self: &Rc<Self>, bridge: ProfileBridge<'_>) {
+        let weak = Rc::downgrade(self);
+        bridge.on_menu(move |index| {
+            let Some(c) = weak.upgrade() else {
+                return;
+            };
+            let count = c.profile_ui.borrow().rows.len() as i32;
+            if let Some(id) = c.profile_id(index) {
+                c.choose_profile(Some(&id), false);
+            } else if index == count {
+                c.choose_profile(None, true);
+            } else if index == count + 1 {
+                c.open_profiles(false);
+            } else if index == count + 2 {
+                c.open_profiles(true);
+            }
         });
+    }
+
+    pub(super) fn bind_profiles(self: &Rc<Self>) {
         let ui = self.ui();
+        self.bind_profile_menu(ui.global());
         let bridge = ui.global::<ProfileBridge>();
         let weak = Rc::downgrade(self);
         bridge.on_activate(move |index| {
