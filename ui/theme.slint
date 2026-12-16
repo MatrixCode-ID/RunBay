@@ -83,6 +83,14 @@ export global Theme {
     out property <length> corner-large: 16px;
     out property <length> corner-extra-large: 28px;
 
+    // Set by RunBay. The CPU renderer draws no shadows and no smooth rotation, so
+    // outlines and opacity replace them.
+    in-out property <bool> software;
+    // The window is open; timers of a hidden window stop.
+    in-out property <bool> on-screen: true;
+    // The border of surfaces that otherwise stand out by their shadow.
+    out property <length> surface-outline: software ? 1px : 0px;
+
     // Motion: short spring-like easing for flyouts, popups, and badges.
     out property <duration> motion-fast: 120ms;
     out property <duration> motion-medium: 250ms;
@@ -161,6 +169,7 @@ export global Icons {
     out property <image> terminal: @image-url("icons/terminal.svg");
     out property <image> clear-all: @image-url("icons/clear_all.svg");
     out property <image> expand-more: @image-url("icons/expand_more.svg");
+    out property <image> expand-less: @image-url("icons/expand_less.svg");
     out property <image> visibility: @image-url("icons/visibility.svg");
     out property <image> visibility-off: @image-url("icons/visibility_off.svg");
     out property <image> auto-delete: @image-url("icons/auto_delete.svg");

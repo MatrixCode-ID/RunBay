@@ -10,6 +10,7 @@ pub mod profile_registry;
 pub mod tray;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
@@ -21,7 +22,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegG
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, IDYES, IsIconic, MB_ICONERROR, MB_ICONQUESTION, MB_OK,
-    MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
     SetForegroundWindow, ShowWindow,
 };
 use windows::core::{HSTRING, w};
@@ -53,11 +54,27 @@ pub fn allow_foreground() {
     }
 }
 
+static NO_ACTIVATE: AtomicBool = AtomicBool::new(false);
+
+/// Keeps `bring_to_front` from taking the focus (development option `--no-activate`).
+pub fn set_no_activate(enabled: bool) {
+    NO_ACTIVATE.store(enabled, Ordering::Relaxed);
+}
+
+/// True when windows open without taking the focus.
+pub fn no_activate() -> bool {
+    NO_ACTIVATE.load(Ordering::Relaxed)
+}
+
 /// Shows, restores, and focuses a window.
 pub fn bring_to_front(hwnd: isize) {
     let hwnd = HWND(hwnd as *mut _);
     // SAFETY: plain Win32 calls on a window handle owned by this process.
     unsafe {
+        if no_activate() {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            return;
+        }
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         } else {

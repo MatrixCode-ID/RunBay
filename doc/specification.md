@@ -812,6 +812,8 @@ startup-profile selection, repointing, and removal are locked. Reload is
 available. The override is preserved when RunBay restarts.
 
 `--renderer hardware|software` sets the rendering mode of one session (§8).
+`--no-activate` is a development option for measurements: windows open without
+taking the focus, and the Icon popup stays open without it.
 
 ## 11. Non-functional targets
 
@@ -829,7 +831,13 @@ overload rendering.
 
 ## 12. Design language — Material 3 Expressive
 
-- Windows are drawn with the GPU or the CPU (§8, Rendering).
+- Windows are drawn with the GPU or the CPU (§8, Rendering). With Software the
+  look adapts, because the CPU renderer draws no shadows: menus, dialogs, the
+  action filter menu, and the output card get a 1 px `outline-variant` border. The
+  busy icon fades between full and 35% opacity about every 1.2 s instead of
+  rotating, in at most 10 steps a second and only while it is busy and its window
+  is open. An open selector shows an up arrow instead of rotating its arrow.
+  Content inside rounded surfaces is clipped to a rectangle.
 - Based on Slint's built-in `material` style, extended with RunBay tokens: M3
   color roles (primary, secondary, tertiary, surface container, error) for
   Light/Dark, Segoe UI typography, neutral desktop surfaces, and a purple

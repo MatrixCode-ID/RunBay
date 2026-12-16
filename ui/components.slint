@@ -25,11 +25,15 @@ export component FocusRing inherits Rectangle {
 // Standard-color M3 Expressive vertical menus, shared by actions and selectors.
 export component MenuSurface inherits Rectangle {
     in property <length> item-spacing: 2px;
+    // False inside a surface that has its own outline.
+    in property <bool> outlined: true;
     // Forward the layout height through the focus scope to the popup's hit bounds.
     min-height: menu-layout.min-height;
     preferred-height: menu-layout.preferred-height;
     border-radius: Theme.corner-small;
     background: Theme.surface-container-low;
+    border-width: outlined ? Theme.surface-outline : 0px;
+    border-color: Theme.outline-variant;
     drop-shadow-blur: 8px;
     drop-shadow-offset-y: 2px;
     drop-shadow-color: #00000040;
@@ -251,12 +255,12 @@ export component Dropdown inherits Rectangle {
             horizontal-stretch: 1;
         }
         if root.show-chevron: Image {
-            source: Icons.expand-more;
+            source: Theme.software && root.expanded ? Icons.expand-less : Icons.expand-more;
             width: 18px;
             height: 18px;
             y: (parent.height - self.height) / 2;
             colorize: Theme.on-surface-variant;
-            transform-rotation: root.expanded ? 180deg : 0deg;
+            transform-rotation: !Theme.software && root.expanded ? 180deg : 0deg;
             animate transform-rotation { duration: Theme.motion-fast; }
         }
     }
@@ -1177,6 +1181,10 @@ export component StatusBadge inherits Rectangle {
     in property <brush> busy-color: agent ? Theme.tertiary : Theme.primary;
     in property <brush> lamp-color: agent ? Theme.tertiary : Theme.success;
     in property <color> lamp-outline: Theme.surface;
+    property <bool> active: status == "running" && busy;
+    // Software rendering fades the busy icon in steps instead of rotating it.
+    property <bool> pulsing: active && Theme.software;
+    property <int> pulse-step;
     width: status == "" ? 0 : size;
     height: size;
     visible: status != "";
@@ -1211,7 +1219,13 @@ export component StatusBadge inherits Rectangle {
             : status == "success" ? Theme.success
             : status == "failed" ? Theme.error
             : Theme.outline;
-        transform-rotation: status == "running" && busy ? mod(animation-tick() / 1.4ms, 360) * 1deg : 0deg;
+        transform-rotation: active && !Theme.software ? mod(animation-tick() / 1.4ms, 360) * 1deg : 0deg;
+        opacity: pulsing ? 0.675 + 0.325 * cos(pulse-step * 30deg) : 1;
+    }
+    Timer {
+        interval: 100ms;
+        running: pulsing && Theme.on-screen;
+        triggered => { pulse-step = mod(pulse-step + 1, 12); }
     }
 }
 
@@ -1535,6 +1549,8 @@ export component DialogFrame inherits Rectangle {
         y: (root.height - self.height) / 2;
         border-radius: Theme.corner-extra-large;
         background: Theme.surface-container-high;
+        border-width: Theme.surface-outline;
+        border-color: Theme.outline-variant;
         drop-shadow-blur: 24px;
         drop-shadow-color: #0000004d;
         // Swallow clicks so they do not reach the scrim.
@@ -2047,6 +2063,8 @@ export component ActionBar inherits Rectangle {
             height: parent.height;
             background: Theme.surface-container-low;
             border-radius: Theme.corner-large;
+            border-width: Theme.surface-outline;
+            border-color: Theme.outline-variant;
             drop-shadow-blur: 8px;
             drop-shadow-offset-y: 2px;
             drop-shadow-color: #00000040;

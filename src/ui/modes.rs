@@ -21,6 +21,15 @@ pub struct ModeWindows {
     pub popup: IconPopup,
 }
 
+/// One of RunBay's native windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Surface {
+    Full,
+    Compact,
+    Icon,
+    Popup,
+}
+
 /// The run shown in the output popup of Compact and Icon mode.
 #[derive(Default)]
 pub struct PopupState {
@@ -87,14 +96,14 @@ impl Controller {
         self.save_window_state();
         self.state.borrow_mut().mode = mode;
         if mode != Mode::Full {
-            let _ = self.ui().hide();
+            self.hide_native(Surface::Full);
         }
         if mode != Mode::Compact {
-            let _ = self.modes.compact.hide();
+            self.hide_native(Surface::Compact);
         }
         if mode != Mode::Icon {
-            let _ = self.modes.icon.hide();
-            let _ = self.modes.popup.hide();
+            self.hide_native(Surface::Icon);
+            self.hide_native(Surface::Popup);
         }
         self.apply_mode_settings();
         self.show_window();
@@ -116,7 +125,7 @@ impl Controller {
                     window.set_position(PhysicalPosition::new(rect.x, rect.y));
                     window.set_size(PhysicalSize::new(rect.width, rect.height));
                 }
-                self.show_native(window);
+                self.show_native(Surface::Compact);
                 self.apply_taskbar_buttons();
                 if let Some(hwnd) = convert::hwnd(window) {
                     platform::bring_to_front(hwnd);
@@ -138,7 +147,7 @@ impl Controller {
                     self.state.borrow_mut().icon_right = right;
                     window.set_position(PhysicalPosition::new(rect.x, rect.y));
                 }
-                self.show_native(window);
+                self.show_native(Surface::Icon);
                 if let Some(hwnd) = convert::hwnd(window) {
                     platform::set_tool_window(hwnd);
                 }
@@ -491,6 +500,7 @@ impl Controller {
         self.modes.compact.window().on_close_requested(move || {
             if let Some(c) = weak.upgrade() {
                 c.save_window_state();
+                c.set_on_screen(Surface::Compact, false);
             }
             slint::CloseRequestResponse::HideWindow
         });
@@ -636,20 +646,21 @@ impl Controller {
         let window = popup.window();
         window.set_position(PhysicalPosition::new(rect.x, rect.y));
         window.set_size(PhysicalSize::new(rect.width, rect.height));
-        self.show_native(window);
+        self.show_native(Surface::Popup);
         if let Some(hwnd) = convert::hwnd(window) {
             platform::set_tool_window(hwnd);
             if view != "snackbar" {
                 platform::bring_to_front(hwnd);
             }
         }
-        if view != "snackbar" {
+        // A popup without the focus would close at once.
+        if view != "snackbar" && !platform::no_activate() {
             self.watch_icon_popup();
         }
     }
 
     pub(super) fn hide_icon_popup(&self) {
-        let _ = self.modes.popup.hide();
+        self.hide_native(Surface::Popup);
         if let Some(t) = self.popup_timer.borrow_mut().take() {
             t.stop();
         }
@@ -702,7 +713,7 @@ impl Controller {
         };
         if hide {
             self.state.borrow_mut().full_for_dialog = false;
-            let _ = self.ui().hide();
+            self.hide_native(Surface::Full);
         }
     }
 }

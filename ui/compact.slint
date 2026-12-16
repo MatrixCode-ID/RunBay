@@ -39,6 +39,8 @@ export global MiniBridge {
 component OutputCard inherits Rectangle {
     border-radius: Theme.corner-large;
     background: Theme.surface-container-high;
+    border-width: Theme.surface-outline;
+    border-color: Theme.outline-variant;
     drop-shadow-blur: 12px;
     drop-shadow-color: #00000055;
     VerticalLayout {
@@ -574,6 +576,9 @@ export component IconPopup inherits Window {
                 Snackbar { }
             }
             if view == "menu": MenuSurface {
+                outlined: false;
+                // Software rendering clips to rectangles only; follow the outer corners.
+                border-radius: Theme.corner-large;
                 dismissed => { root.dismissed(); }
                 for item[index] in [
                     { id: "full", text: "Full mode" },

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize, VecModel};
 
+use super::modes::Surface;
 use super::renderer::ExitReason;
 use super::{Controller, convert, with_controller};
 use crate::data::{LoadedApp, Mode, WindowRect};
@@ -418,6 +419,7 @@ impl Controller {
         self.ui().window().on_close_requested(move || {
             if let Some(c) = weak.upgrade() {
                 c.save_window_state();
+                c.set_on_screen(Surface::Full, false);
             }
             slint::CloseRequestResponse::HideWindow
         });
@@ -544,7 +546,7 @@ impl Controller {
     /// Gives the Full window keyboard focus in front of other windows.
     pub(super) fn focus_full(&self) {
         let ui = self.ui();
-        self.show_native(ui.window());
+        self.show_native(Surface::Full);
         self.apply_taskbar_buttons();
         self.restore_full_maximized();
         if let Some(hwnd) = convert::hwnd(ui.window()) {

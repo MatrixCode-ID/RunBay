@@ -178,7 +178,8 @@ Use `git push` or `git push private work-bench` for development. Publish only
   Claude configuration directory, and an explicit `--data-dir` fixture.
 - Development options: `--data-dir <path>` uses another data folder (with its own
   pipe and fixed profile, bypassing the normal Registry configuration), `--headless` serves the pipe
-  without a window (tests), and `RUNBAY_UPDATE_API` replaces the GitHub API URL.
+  without a window (tests), `--no-activate` opens windows without taking the focus
+  (measurements), and `RUNBAY_UPDATE_API` replaces the GitHub API URL.
 - Releases are published by the workflow in `.github/workflows/release.yml`; see
   [doc/ReleaseNote/README.md](doc/ReleaseNote/README.md).
 

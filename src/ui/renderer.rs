@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, RenderingState};
 
+use super::modes::Surface;
 use super::{Controller, with_controller};
-use crate::SettingsBridge;
 use crate::data::Renderer;
 use crate::platform;
+use crate::{SettingsBridge, Theme};
 
 /// Present in the runtime `meta` folder from the first hardware window until its first
 /// frame, so a driver that crashes or hangs RunBay is recognized at the next start.
@@ -160,11 +161,18 @@ impl Session {
 }
 
 /// Selects the windowing backend with the renderer of `choice`; returns the mode in use.
-pub(super) fn select_backend(renderer: Renderer) -> Renderer {
+pub(super) fn select_backend(renderer: Renderer, no_activate: bool) -> Renderer {
     let select = |name: &str| {
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .renderer_name(name.into())
+            .with_winit_window_attributes_hook(move |attributes| {
+                if no_activate {
+                    attributes.with_active(false)
+                } else {
+                    attributes
+                }
+            })
             .select()
     };
     if renderer == Renderer::Hardware {
@@ -194,22 +202,57 @@ pub(super) enum ExitReason {
 }
 
 impl Controller {
+    /// Calls `f` with a native window.
+    fn with_window<R>(&self, surface: Surface, f: impl FnOnce(&slint::Window) -> R) -> R {
+        match surface {
+            Surface::Full => f(self.ui().window()),
+            Surface::Compact => f(self.modes.compact.window()),
+            Surface::Icon => f(self.modes.icon.window()),
+            Surface::Popup => f(self.modes.popup.window()),
+        }
+    }
+
+    /// Calls `f` with the theme of every window.
+    fn each_theme(&self, f: impl Fn(Theme<'_>)) {
+        f(self.ui().global());
+        f(self.modes.compact.global());
+        f(self.modes.icon.global());
+        f(self.modes.popup.global());
+    }
+
+    /// Lets the timers of a window run only while it is open.
+    pub(super) fn set_on_screen(&self, surface: Surface, shown: bool) {
+        match surface {
+            Surface::Full => self.ui().global::<Theme>().set_on_screen(shown),
+            Surface::Compact => self.modes.compact.global::<Theme>().set_on_screen(shown),
+            Surface::Icon => self.modes.icon.global::<Theme>().set_on_screen(shown),
+            Surface::Popup => self.modes.popup.global::<Theme>().set_on_screen(shown),
+        }
+    }
+
     /// Shows a window; the first one is guarded and ends RunBay when it cannot be shown.
-    pub(super) fn show_native(&self, window: &slint::Window) -> bool {
+    pub(super) fn show_native(&self, surface: Surface) {
         let first = self.renderer.first.replace(false);
         if first && self.renderer.active.get() == Renderer::Hardware {
-            self.renderer.watch_first_frame(window);
+            self.with_window(surface, |window| self.renderer.watch_first_frame(window));
             self.refresh_renderer();
         }
-        let Err(e) = window.show() else {
-            return true;
-        };
-        log::error!("cannot show a window: {e}");
-        if first {
-            *self.renderer.failed.borrow_mut() = Some(e.to_string());
-            let _ = slint::quit_event_loop();
+        self.set_on_screen(surface, true);
+        if let Err(e) = self.with_window(surface, slint::Window::show) {
+            log::error!("cannot show a window: {e}");
+            if first {
+                *self.renderer.failed.borrow_mut() = Some(e.to_string());
+                let _ = slint::quit_event_loop();
+            }
         }
-        false
+    }
+
+    /// Hides a window.
+    pub(super) fn hide_native(&self, surface: Surface) {
+        self.set_on_screen(surface, false);
+        if let Err(e) = self.with_window(surface, slint::Window::hide) {
+            log::warn!("cannot hide a window: {e}");
+        }
     }
 
     /// Explains a session that fell back to Software.
@@ -221,10 +264,11 @@ impl Controller {
         self.settings().read().unwrap().renderer
     }
 
-    /// Updates the Settings selector and its hint.
+    /// Updates the Settings selector, its hint, and the look of every window.
     pub(super) fn refresh_renderer(&self) {
         let saved = self.saved_renderer();
         let active = self.renderer.active.get();
+        self.each_theme(|theme| theme.set_software(active == Renderer::Software));
         let ui = self.ui();
         let bridge = ui.global::<SettingsBridge>();
         bridge.set_renderer_index(i32::from(saved == Renderer::Software));

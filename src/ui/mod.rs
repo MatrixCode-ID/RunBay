@@ -51,6 +51,8 @@ pub struct Options {
     pub custom_data_dir: bool,
     /// Rendering mode of this session (`--renderer`), as typed.
     pub renderer: Option<String>,
+    /// Development option: windows open without taking the focus.
+    pub no_activate: bool,
 }
 
 /// Runs the GUI until the window closes. `listener` is the bound single instance pipe.
@@ -83,7 +85,8 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     let failed_start = marker.take_failed();
     let saved_renderer = profiles.current().settings.read().unwrap().renderer;
     let choice = renderer::choose(options.renderer.as_deref(), failed_start, saved_renderer);
-    let active_renderer = renderer::select_backend(choice.renderer);
+    platform::set_no_activate(options.no_activate);
+    let active_renderer = renderer::select_backend(choice.renderer, options.no_activate);
     log::info!(
         "{} rendering{}",
         active_renderer.label(),

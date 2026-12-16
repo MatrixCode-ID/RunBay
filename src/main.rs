@@ -15,6 +15,7 @@ fn main() {
         headless: false,
         custom_data_dir: false,
         renderer: None,
+        no_activate: false,
     };
     let mut mcp = false;
     let mut updated = false;
@@ -28,6 +29,8 @@ fn main() {
             "--updated" => updated = true,
             // Development option for tests: serve the pipe without a window.
             "--headless" => options.headless = true,
+            // Development option: windows open without taking the focus (measurements).
+            "--no-activate" => options.no_activate = true,
             // Rendering mode of this session only: `hardware` or `software`.
             "--renderer" => options.renderer = Some(args.next().unwrap_or_default()),
             // Development option: use another data folder (tests, side-by-side debugging).
