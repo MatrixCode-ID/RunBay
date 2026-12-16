@@ -147,6 +147,7 @@ pub fn initial(name: &str) -> String {
 
 /// Converts one output line into styled spans.
 pub fn output_row(parser: &mut AnsiParser, line: &OutputLine, index: u64) -> OutputRow {
+    let mut next_column = 0;
     let spans: Vec<Span> = parser
         .parse_line(&line.text)
         .into_iter()
@@ -163,7 +164,10 @@ pub fn output_row(parser: &mut AnsiParser, line: &OutputLine, index: u64) -> Out
                 }
                 None => (false, slint::Color::default(), slint::Color::default()),
             };
+            let column = next_column;
+            next_column += s.text.chars().count() as i32;
             Span {
+                column,
                 text: s.text.into(),
                 color,
                 dark_color,
@@ -312,5 +316,7 @@ mod tests {
         assert_eq!(spans[2].color, slint::Color::from_rgb_u8(12, 34, 56));
         assert_eq!(spans[2].color, spans[2].dark_color);
         assert!(!spans[3].colored);
+        let columns: Vec<_> = spans.iter().map(|s| s.column).collect();
+        assert_eq!(columns, [0, 3, 10, 13]);
     }
 }

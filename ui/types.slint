@@ -7,6 +7,8 @@ export struct Span {
     dark-color: color,
     colored: bool,
     bold: bool,
+    // Characters before this span in its line.
+    column: int,
 }
 
 // One output line.

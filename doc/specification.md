@@ -329,8 +329,13 @@ app, RunBay shows a warning with **Stop and run**, **Run in parallel**, and
   use stable run-line indices and character columns, clamped when the ring
   buffer discards lines. Switching runs or clearing the view clears selection.
 - Selection uses a theme color behind the original spans and a measured
-  monospace character width for hit testing and horizontal scrolling. CJK and
-  emoji are treated as one column; wide-character handling is a known limitation.
+  monospace character width for hit testing, the highlight, and horizontal
+  scrolling. The width is the measured width of 1,000 characters divided by
+  1,000, because Slint rounds measured text up to a whole pixel but draws glyphs
+  at their real advance. Every span is placed at its own start column, so the
+  highlight always covers exactly the text that is copied. CJK and emoji are
+  treated as one column; wide-character handling is a known limitation, but a
+  span after such characters still starts at its own column.
 - Output panel actions: Stop, Copy all, Open log file, Clear view.
 - A console theme icon button cycles **Follow UI → Light → Dark → Follow UI**
   independently of the application theme, with Auto, Sun, and Moon icons and a

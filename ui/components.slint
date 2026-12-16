@@ -863,7 +863,14 @@ export component OutputView inherits Rectangle {
     property <int> pressed-column;
     property <bool> selected: popup ? OutputBridge.popup-selected : OutputBridge.full-selected;
     property <int> focus-row: popup ? OutputBridge.popup-focus : OutputBridge.full-focus;
-    property <length> char-width: max(1px, measure.preferred-width);
+    // Preferred text widths are rounded up to a whole pixel, while glyphs are drawn at
+    // their real advance. A long sample keeps the error per character negligible.
+    property <string> sample-10: "MMMMMMMMMM";
+    property <string> sample-100: sample-10 + sample-10 + sample-10 + sample-10 + sample-10
+        + sample-10 + sample-10 + sample-10 + sample-10 + sample-10;
+    property <string> sample-1000: sample-100 + sample-100 + sample-100 + sample-100 + sample-100
+        + sample-100 + sample-100 + sample-100 + sample-100 + sample-100;
+    property <length> char-width: max(1px, measure.preferred-width / 1000);
     property <bool> horizontal-overflow: columns * char-width + 2 * side-padding > list.visible-width;
     property <bool> vertical-overflow: list.content-height > list.visible-height;
     forward-focus: keys;
@@ -913,14 +920,21 @@ export component OutputView inherits Rectangle {
     }
 
     measure := Text {
+        // An explicit position keeps the long sample out of the view's size constraints.
+        x: 0px;
+        y: 0px;
         visible: false;
-        text: "M";
+        text: root.sample-1000;
         font-family: Theme.mono-font;
         font-size: root.font-size;
     }
     list := ListView {
         // Material ListView already reserves 12 px, even with its bars hidden.
         // Keep a stable 20 px gutter so overflow never changes the text width.
+        // Slint centers elements without a position; the list and the pointer area
+        // have different sizes, so both need the same explicit origin.
+        x: 0px;
+        y: 0px;
         width: root.width - 8px;
         height: root.height - (root.horizontal-overflow ? 20px : 0px);
         horizontal-scrollbar-policy: always-off;
@@ -935,20 +949,18 @@ export component OutputView inherits Rectangle {
                 visible: row.selected-from >= 0;
                 background: Theme.console-selection;
             }
-            HorizontalLayout {
-                alignment: start;
-                padding-left: root.side-padding;
-                padding-right: root.side-padding;
-                for span in row.spans: Text {
-                    text: span.text;
-                    color: span.colored ? (Theme.console-dark ? span.dark-color : span.color)
-                        : row.stderr ? Theme.console-error : Theme.console-text;
-                    font-family: Theme.mono-font;
-                    font-size: root.font-size;
-                    font-weight: span.bold ? 700 : 400;
-                    wrap: no-wrap;
-                    vertical-alignment: center;
-                }
+            // Each span starts at its own column, so color changes add no rounding.
+            for span in row.spans: Text {
+                x: root.side-padding + span.column * root.char-width;
+                height: parent.height;
+                text: span.text;
+                color: span.colored ? (Theme.console-dark ? span.dark-color : span.color)
+                    : row.stderr ? Theme.console-error : Theme.console-text;
+                font-family: Theme.mono-font;
+                font-size: root.font-size;
+                font-weight: span.bold ? 700 : 400;
+                wrap: no-wrap;
+                vertical-alignment: center;
             }
         }
         changed content-height => {
@@ -961,6 +973,8 @@ export component OutputView inherits Rectangle {
         }
     }
     keys := FocusScope {
+        x: 0px;
+        y: 0px;
         width: list.visible-width;
         height: list.visible-height;
         key-pressed(event) => {
