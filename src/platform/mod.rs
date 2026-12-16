@@ -54,6 +54,28 @@ pub fn allow_foreground() {
     }
 }
 
+/// Makes Slint destroy a native window when it is hidden. RunBay sets it only while it
+/// hides a window; no started program may inherit it.
+pub const RELEASE_ON_HIDE: &str = "SLINT_DESTROY_WINDOW_ON_HIDE";
+
+/// Marks a native window and returns true the first time. The mark ends with the window.
+pub fn mark_window(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW};
+    let hwnd = HWND(hwnd as *mut _);
+    let name = w!("RunBay.Ready");
+    // SAFETY: plain property access on a window owned by this process.
+    unsafe {
+        if !GetPropW(hwnd, name).is_invalid() {
+            return false;
+        }
+        if let Err(e) = SetPropW(hwnd, name, Some(HANDLE(std::ptr::dangling_mut()))) {
+            log::warn!("cannot mark a window: {e}");
+        }
+    }
+    true
+}
+
 static NO_ACTIVATE: AtomicBool = AtomicBool::new(false);
 
 /// Keeps `bring_to_front` from taking the focus (development option `--no-activate`).

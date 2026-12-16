@@ -800,6 +800,7 @@ impl RunManager {
         let mut child = Command::new(shell_path)
             .args(shell::script_args(script))
             .current_dir(working_dir)
+            .env_remove(crate::platform::RELEASE_ON_HIDE)
             .envs(env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

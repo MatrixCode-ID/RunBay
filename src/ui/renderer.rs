@@ -10,7 +10,7 @@ use std::time::Duration;
 use slint::{ComponentHandle, RenderingState};
 
 use super::modes::Surface;
-use super::{Controller, with_controller};
+use super::{Controller, convert, native, with_controller};
 use crate::data::Renderer;
 use crate::platform;
 use crate::{SettingsBridge, Theme};
@@ -203,7 +203,11 @@ pub(super) enum ExitReason {
 
 impl Controller {
     /// Calls `f` with a native window.
-    fn with_window<R>(&self, surface: Surface, f: impl FnOnce(&slint::Window) -> R) -> R {
+    pub(super) fn with_window<R>(
+        &self,
+        surface: Surface,
+        f: impl FnOnce(&slint::Window) -> R,
+    ) -> R {
         match surface {
             Surface::Full => f(self.ui().window()),
             Surface::Compact => f(self.modes.compact.window()),
@@ -247,11 +251,54 @@ impl Controller {
         }
     }
 
-    /// Hides a window.
+    /// Hides a window and releases its native window. Its position, size, and maximized
+    /// state apply again when it is shown.
     pub(super) fn hide_native(&self, surface: Surface) {
         self.set_on_screen(surface, false);
-        if let Err(e) = self.with_window(surface, slint::Window::hide) {
-            log::warn!("cannot hide a window: {e}");
+        if self.pending_front.get() == Some(surface) {
+            self.pending_front.set(None);
+        }
+        let placement = self.with_window(surface, |window| {
+            let placement = matches!(surface, Surface::Full | Surface::Compact)
+                .then(|| super::modes::placement(window))
+                .flatten();
+            if let Err(e) = native::release(window) {
+                log::warn!("cannot hide a window: {e}");
+            }
+            if let Some((rect, _)) = placement {
+                window.set_position(slint::PhysicalPosition::new(rect.x, rect.y));
+                window.set_size(slint::PhysicalSize::new(rect.width, rect.height));
+            }
+            placement
+        });
+        if surface == Surface::Full
+            && let Some((_, maximized)) = placement
+        {
+            self.state.borrow_mut().full_maximized = maximized;
+        }
+    }
+
+    /// Brings a window to the front, now or when its native window is created.
+    pub(super) fn bring_to_front(&self, surface: Surface) {
+        match self.with_window(surface, convert::hwnd) {
+            Some(hwnd) => platform::bring_to_front(hwnd),
+            None => self.pending_front.set(Some(surface)),
+        }
+    }
+
+    /// Applies the native policy to a window that was just created.
+    pub(super) fn native_created(&self, surface: Surface, hwnd: isize) {
+        match surface {
+            Surface::Full => {
+                self.apply_taskbar_buttons();
+                self.restore_full_maximized();
+            }
+            Surface::Compact => self.apply_taskbar_buttons(),
+            Surface::Icon | Surface::Popup => platform::set_tool_window(hwnd),
+        }
+        if self.pending_front.get() == Some(surface) {
+            self.pending_front.set(None);
+            platform::bring_to_front(hwnd);
         }
     }
 

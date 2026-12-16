@@ -8,7 +8,7 @@ use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize, VecModel};
 use super::modes::Surface;
 use super::renderer::ExitReason;
 use super::{Controller, convert, with_controller};
-use crate::data::{LoadedApp, Mode, WindowRect};
+use crate::data::{LoadedApp, Mode};
 use crate::platform::chrome::{self, Event, Kind, Metrics};
 use crate::platform::{self, monitors, tray::Tray, tray::TrayCommand};
 
@@ -128,21 +128,21 @@ impl Controller {
 
     /// Apply native policy only once the backend has actually created each HWND.
     pub(super) fn bind_native_windows(&self) {
-        let ui = self.ui();
-        for window in [ui.window(), self.modes.compact.window()] {
-            super::native::on_created(window, |_| {
-                with_controller(|c| {
-                    c.apply_taskbar_buttons();
-                    c.restore_full_maximized();
+        for surface in [
+            Surface::Full,
+            Surface::Compact,
+            Surface::Icon,
+            Surface::Popup,
+        ] {
+            self.with_window(surface, |window| {
+                super::native::on_created(window, move |hwnd| {
+                    with_controller(|c| c.native_created(surface, hwnd));
                 });
             });
         }
-        for window in [self.modes.icon.window(), self.modes.popup.window()] {
-            super::native::on_created(window, platform::set_tool_window);
-        }
     }
 
-    fn restore_full_maximized(&self) {
+    pub(super) fn restore_full_maximized(&self) {
         let ui = self.ui();
         if ui.window().is_visible()
             && convert::hwnd(ui.window()).is_some()
@@ -365,19 +365,9 @@ impl Controller {
             state.home_group = current.home.selected.clone();
             state.collapsed_groups.clone_from(&current.home.collapsed);
         }
-        if ui.window().is_visible() {
-            let maximized = ui.window().is_maximized();
+        if let Some((rect, maximized)) = super::modes::placement(ui.window()) {
+            state.full = Some(rect);
             state.full_maximized = maximized;
-            if !maximized && !ui.window().is_minimized() {
-                let p = ui.window().position();
-                let s = ui.window().size();
-                state.full = Some(WindowRect {
-                    x: p.x,
-                    y: p.y,
-                    width: s.width,
-                    height: s.height,
-                });
-            }
         }
         self.save_mode_windows(&mut state);
         if let Err(e) = self.host.profiles.save_window_state(&state) {
@@ -419,9 +409,9 @@ impl Controller {
         self.ui().window().on_close_requested(move || {
             if let Some(c) = weak.upgrade() {
                 c.save_window_state();
-                c.set_on_screen(Surface::Full, false);
+                c.hide_native(Surface::Full);
             }
-            slint::CloseRequestResponse::HideWindow
+            slint::CloseRequestResponse::KeepWindowShown
         });
     }
 
@@ -545,13 +535,21 @@ impl Controller {
 
     /// Gives the Full window keyboard focus in front of other windows.
     pub(super) fn focus_full(&self) {
-        let ui = self.ui();
+        self.with_window(Surface::Full, |window| {
+            if !window.is_visible() && convert::hwnd(window).is_none() {
+                // The monitors may have changed while the window was hidden.
+                let rect = super::modes::window_rect(window);
+                let fitted = monitors::fit(rect, &monitors::work_areas());
+                if rect.width > 0 && fitted != rect {
+                    window.set_position(PhysicalPosition::new(fitted.x, fitted.y));
+                    window.set_size(PhysicalSize::new(fitted.width, fitted.height));
+                }
+            }
+        });
         self.show_native(Surface::Full);
         self.apply_taskbar_buttons();
         self.restore_full_maximized();
-        if let Some(hwnd) = convert::hwnd(ui.window()) {
-            platform::bring_to_front(hwnd);
-        }
+        self.bring_to_front(Surface::Full);
     }
 }
 

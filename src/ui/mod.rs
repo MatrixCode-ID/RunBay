@@ -119,6 +119,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         update_timer: RefCell::new(None),
         clock_timer: RefCell::new(None),
         renderer: renderer::Session::new(active_renderer, options.renderer.clone(), marker),
+        pending_front: std::cell::Cell::new(None),
         restart_args: if options.custom_data_dir {
             vec![
                 "--data-dir".to_string(),
@@ -292,6 +293,8 @@ struct Controller {
     clock_timer: RefCell<Option<slint::Timer>>,
     /// The rendering mode of this session.
     renderer: renderer::Session,
+    /// A window to bring to the front once its native window exists.
+    pending_front: std::cell::Cell<Option<modes::Surface>>,
     /// Arguments passed again when RunBay restarts itself, and in MCP client setups.
     restart_args: Vec<String>,
 }

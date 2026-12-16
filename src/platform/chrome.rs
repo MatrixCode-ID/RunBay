@@ -8,13 +8,17 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, ScreenToClient,
+};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::data::WindowRect;
 
 const SUBCLASS_ID: usize = 0x52424348;
 
@@ -170,6 +174,8 @@ pub fn install(hwnd: isize, kind: Kind, callback: impl Fn(Event) + 'static) {
                 log::error!("cannot install the custom window caption");
                 return;
             }
+            let mut before = RECT::default();
+            let _ = GetClientRect(hwnd, &mut before);
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -177,6 +183,7 @@ pub fn install(hwnd: isize, kind: Kind, callback: impl Fn(Event) + 'static) {
                 size_of_val(&DWMWCP_ROUND) as u32,
             );
             refresh_frame(hwnd);
+            keep_client_height(hwnd, before.bottom);
             appearance(hwnd, |_| {});
         }
         if kind == Kind::Compact {
@@ -187,6 +194,89 @@ pub fn install(hwnd: isize, kind: Kind, callback: impl Fn(Event) + 'static) {
             }
         }
     }
+}
+
+/// The client area takes over the native title row. Without this correction the window
+/// would grow by that row every time it is created with its saved size.
+unsafe fn keep_client_height(hwnd: HWND, height: i32) {
+    // SAFETY: called on the window's UI thread for a live window.
+    unsafe {
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let mut client = RECT::default();
+        let mut outer = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_err() || GetWindowRect(hwnd, &mut outer).is_err() {
+            return;
+        }
+        let extra = client.bottom - height;
+        if height > 0 && extra > 0 {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                outer.right - outer.left,
+                outer.bottom - outer.top - extra,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// The position and client size that a maximized or minimized window returns to, and
+/// whether it returns to the maximized state.
+pub fn normal_placement(hwnd: isize) -> Option<(WindowRect, bool)> {
+    let hwnd = HWND(hwnd as *mut _);
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain queries with correctly sized structures.
+    let border = unsafe {
+        GetWindowPlacement(hwnd, &mut placement).ok()?;
+        let screen = MonitorFromRect(&placement.rcNormalPosition, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(screen, &mut monitor).as_bool() {
+            return None;
+        }
+        frame_border(hwnd)
+    };
+    let outer = placement.rcNormalPosition;
+    // Placements are relative to the work area; a taskbar on the left or top shifts them.
+    let rect = WindowRect {
+        x: outer.left + monitor.rcWork.left - monitor.rcMonitor.left,
+        y: outer.top + monitor.rcWork.top - monitor.rcMonitor.top,
+        width: (outer.right - outer.left - 2 * border).max(1) as u32,
+        height: (outer.bottom - outer.top - border).max(1) as u32,
+    };
+    let maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
+        || placement.showCmd == SW_SHOWMINIMIZED.0 as u32
+            && placement.flags.contains(WPF_RESTORETOMAXIMIZED);
+    Some((rect, maximized))
+}
+
+/// Removes the caption from a window that is about to be destroyed. Its own
+/// `WM_NCDESTROY` may never arrive: the accessibility adapter restores the original
+/// window procedure first.
+pub fn uninstall(hwnd: isize) {
+    let hwnd = HWND(hwnd as *mut _);
+    if state(hwnd).is_some() {
+        // SAFETY: called on the window's UI thread.
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID);
+        }
+        WINDOWS.with(|windows| windows.borrow_mut().remove(&(hwnd.0 as isize)));
+    }
+}
+
+/// The number of windows that still have caption state.
+#[cfg(test)]
+pub(crate) fn installed() -> usize {
+    WINDOWS.with(|windows| windows.borrow().len())
 }
 
 unsafe fn refresh_frame(hwnd: HWND) {

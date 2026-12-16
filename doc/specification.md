@@ -794,6 +794,11 @@ with the `--autostart` argument; turning it off removes the value. With
   is usable while RunBay's own windows are unreadable.
 - Closing the window (× button in the custom title bar) in Full/Compact **hides it to the tray** instead
   of exiting. Exiting is only through the Exit menu.
+- A window that is hidden, in the tray or because another mode is active, releases its
+  native window, graphics context, and drawing buffers. Showing it creates a new
+  native window with the same position, size, maximized state, theme, always on top,
+  and taskbar setting. Its content is kept: the page, unsaved editor input, scroll
+  positions, and the output selection.
 - Exiting with active runs → dialog: *Stop all and exit* / *Cancel*.
 
 ## 10. Single instance

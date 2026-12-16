@@ -1472,6 +1472,7 @@ mod tests {
                 None,
                 super::super::renderer::StartMarker::new(folder.path()),
             ),
+            pending_front: std::cell::Cell::new(None),
             restart_args: Vec::new(),
         });
         controller.bind_editor();

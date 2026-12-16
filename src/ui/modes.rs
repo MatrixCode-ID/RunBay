@@ -72,7 +72,23 @@ pub fn snap(rect: WindowRect, areas: &[monitors::Area]) -> (WindowRect, bool) {
     )
 }
 
-fn window_rect(window: &slint::Window) -> WindowRect {
+/// The rectangle a shown window has, or returns to when it is maximized or minimized,
+/// and whether it is maximized.
+pub(super) fn placement(window: &slint::Window) -> Option<(WindowRect, bool)> {
+    if !window.is_visible() {
+        return None;
+    }
+    match convert::hwnd(window) {
+        Some(hwnd) if window.is_maximized() || window.is_minimized() => {
+            chrome::normal_placement(hwnd)
+        }
+        Some(_) => Some((window_rect(window), false)),
+        // Not created yet: the stored position and size still apply.
+        None => None,
+    }
+}
+
+pub(super) fn window_rect(window: &slint::Window) -> WindowRect {
     let p = window.position();
     let s = window.size();
     WindowRect {
@@ -153,9 +169,7 @@ impl Controller {
                 }
                 self.show_native(Surface::Compact);
                 self.apply_taskbar_buttons();
-                if let Some(hwnd) = convert::hwnd(window) {
-                    platform::bring_to_front(hwnd);
-                }
+                self.bring_to_front(Surface::Compact);
             }
             Mode::Icon => {
                 let window = self.modes.icon.window();
@@ -265,13 +279,11 @@ impl Controller {
 
     /// Records the rectangles of the visible Compact and Icon windows.
     pub(super) fn save_mode_windows(&self, state: &mut WindowState) {
-        let compact = self.modes.compact.window();
-        if compact.is_visible() && !compact.is_minimized() {
-            state.compact = Some(window_rect(compact));
+        if let Some((rect, _)) = placement(self.modes.compact.window()) {
+            state.compact = Some(rect);
         }
-        let icon = self.modes.icon.window();
-        if icon.is_visible() {
-            state.icon = Some(window_rect(icon));
+        if let Some((rect, _)) = placement(self.modes.icon.window()) {
+            state.icon = Some(rect);
         }
     }
 
@@ -526,9 +538,9 @@ impl Controller {
         self.modes.compact.window().on_close_requested(move || {
             if let Some(c) = weak.upgrade() {
                 c.save_window_state();
-                c.set_on_screen(Surface::Compact, false);
+                c.hide_native(Surface::Compact);
             }
-            slint::CloseRequestResponse::HideWindow
+            slint::CloseRequestResponse::KeepWindowShown
         });
         let weak = Rc::downgrade(self);
         self.modes.icon.on_pressed(move || {
@@ -675,9 +687,9 @@ impl Controller {
         self.show_native(Surface::Popup);
         if let Some(hwnd) = convert::hwnd(window) {
             platform::set_tool_window(hwnd);
-            if view != "snackbar" {
-                platform::bring_to_front(hwnd);
-            }
+        }
+        if view != "snackbar" {
+            self.bring_to_front(Surface::Popup);
         }
         // A popup without the focus would close at once.
         if view != "snackbar" && !platform::no_activate() {
@@ -702,6 +714,9 @@ impl Controller {
             move || {
                 with_controller(|c| {
                     let popup = convert::hwnd(c.modes.popup.window());
+                    if popup.is_none() {
+                        return; // Its native window is still being created.
+                    }
                     let icon = convert::hwnd(c.modes.icon.window());
                     let front = platform::foreground_window();
                     // Popup windows opened from the popup itself (menus) belong to it too.

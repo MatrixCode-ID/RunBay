@@ -298,6 +298,7 @@ fn cli_run(path: &Path, args: &[String], deadline: Instant) -> Result<String> {
         cmd.args(args);
         cmd
     };
+    command.env_remove(crate::platform::RELEASE_ON_HIDE);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
