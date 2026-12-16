@@ -3,6 +3,7 @@
 
 mod job;
 mod manager;
+mod output;
 pub mod shell;
 
 pub use job::Job;

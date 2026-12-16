@@ -19,6 +19,7 @@ use windows::Win32::Foundation::{ERROR_BROKEN_PIPE, HANDLE};
 use windows::Win32::System::{Pipes::PeekNamedPipe, Threading::CREATE_NO_WINDOW};
 
 use super::job::Job;
+use super::output::OutputBuffer;
 use super::shell;
 use crate::ansi;
 use crate::data::{
@@ -152,27 +153,6 @@ pub enum RunEvent {
     Finished(RunInfo),
 }
 
-struct OutputBuffer {
-    lines: VecDeque<OutputLine>,
-    /// Index (from the start of the run) of `lines[0]`.
-    first: u64,
-    limit: usize,
-}
-
-impl OutputBuffer {
-    fn push(&mut self, line: OutputLine) {
-        self.lines.push_back(line);
-        while self.lines.len() > self.limit {
-            self.lines.pop_front();
-            self.first += 1;
-        }
-    }
-
-    fn total(&self) -> u64 {
-        self.first + self.lines.len() as u64
-    }
-}
-
 struct RunShared {
     info: Mutex<RunInfo>,
     output: Mutex<OutputBuffer>,
@@ -206,36 +186,28 @@ impl Run {
     /// Lines still held in memory, with the index of the first one.
     pub fn lines(&self) -> (u64, Vec<OutputLine>) {
         let out = self.0.output.lock().unwrap();
-        (out.first, out.lines.iter().cloned().collect())
+        (out.first(), out.get(0..out.len()))
     }
 
     /// A consistent snapshot starting at `offset`, with the actual first index when
     /// the ring buffer has already discarded the requested lines.
     pub fn lines_from(&self, offset: u64) -> (u64, Vec<OutputLine>) {
         let out = self.0.output.lock().unwrap();
-        let first = offset.clamp(out.first, out.total());
-        (
-            first,
-            out.lines
-                .iter()
-                .skip((first - out.first) as usize)
-                .cloned()
-                .collect(),
-        )
+        let first = offset.clamp(out.first(), out.total());
+        (first, out.get((first - out.first()) as usize..out.len()))
     }
 
     /// The last `n` lines held in memory.
     pub fn tail(&self, n: usize) -> Vec<OutputLine> {
         let out = self.0.output.lock().unwrap();
-        let skip = out.lines.len().saturating_sub(n);
-        out.lines.iter().skip(skip).cloned().collect()
+        out.get(out.len().saturating_sub(n)..out.len())
     }
 
     /// Lines `offset .. offset + limit`, as far as they are still in memory.
     pub fn range(&self, offset: u64, limit: usize) -> Vec<OutputLine> {
         let out = self.0.output.lock().unwrap();
-        let start = offset.saturating_sub(out.first) as usize;
-        out.lines.iter().skip(start).take(limit).cloned().collect()
+        let start = offset.saturating_sub(out.first()) as usize;
+        out.get(start..start.saturating_add(limit))
     }
 
     /// True once the run has finished.
@@ -602,11 +574,9 @@ impl RunManager {
         };
         let run = Run(Arc::new(RunShared {
             info: Mutex::new(info.clone()),
-            output: Mutex::new(OutputBuffer {
-                lines: VecDeque::new(),
-                first: 0,
-                limit: self.inner.line_limit.load(Ordering::Relaxed) as usize,
-            }),
+            output: Mutex::new(OutputBuffer::new(
+                self.inner.line_limit.load(Ordering::Relaxed) as usize,
+            )),
             job: Mutex::new(None),
             child_processes: action.child_processes,
             stop: AtomicBool::new(false),
@@ -665,6 +635,7 @@ impl RunManager {
         };
         sink.flush();
         sink.close();
+        run.0.output.lock().unwrap().finish();
 
         let final_info = {
             let mut info = run.0.info.lock().unwrap();
@@ -1028,7 +999,7 @@ impl<'a> Sink<'a> {
         if let Some(log) = self.log.as_mut() {
             let _ = writeln!(log, "{}", ansi::strip(&line.text));
         }
-        self.run.0.output.lock().unwrap().push(line.clone());
+        self.run.0.output.lock().unwrap().push(&line);
         self.pending.push(line);
     }
 
