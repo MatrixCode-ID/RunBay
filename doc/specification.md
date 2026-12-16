@@ -679,6 +679,7 @@ in sync with this button.
 | --- | --- |
 | Theme | Follow Windows (Light / Dark / Follow Windows) |
 | Console theme | Follow UI (Light / Dark / Follow UI); saved globally as `consoleTheme` |
+| Rendering | Hardware (Hardware / Software); saved globally as `renderer`, applies after a restart |
 | Load with Windows | Off |
 | Floating icon size | Medium |
 | Always on top (Compact / Icon) | Off / On |
@@ -707,6 +708,36 @@ The Icon window and popup keep their existing tool window behavior. MCP
 The Appearance category's Console theme selector stays in sync with the console
 theme buttons. MCP `update_settings` accepts `console_theme` (`follow`, `light`,
 or `dark`); `get_settings` returns the saved `consoleTheme` preference.
+
+**Rendering** selects how windows are drawn: **Hardware** uses the GPU through
+OpenGL, **Software** uses the CPU and is the way out when a GPU driver draws
+wrong or blank windows. The preference is machine-local, not part of a profile,
+and applies after a restart. Its hint names the mode of the session when that
+differs from the saved one. The mode of a session is chosen in this order:
+
+1. `--renderer hardware|software`, for that session only. An invalid value is
+   logged and ignored.
+2. A failed hardware start: RunBay writes a marker in the runtime `meta` folder
+   before it shows the first window with Hardware, and removes it after the
+   first rendered frame and on a normal exit. A marker found at startup selects
+   Software for that session and is removed; a message explains it and names
+   the setting. The saved preference does not change. Every isolated instance
+   has its own marker. An error creating the first window ends the process with
+   the marker in place.
+3. The saved preference.
+
+Without OpenGL 2, Slint uses its software renderer by itself and the session
+counts as Software.
+
+Changing the preference in Settings asks **Restart now / Later**, naming the
+active actions, which will be stopped, and the connected agents, which must
+reconnect. *Later* keeps the saved choice. Nothing is asked when the choice
+equals the mode of the session. The restart works like the one of an update
+(§14.4) without `--renderer`; when the new process cannot start, RunBay stays
+open and reports it. An update restart keeps `--renderer`. The argument never
+appears in a copied MCP setup or a client registration. MCP `update_settings`
+accepts `renderer` (`hardware` or `software`). An agent's change is only saved
+and never restarts RunBay.
 
 **Add profile** offers New folder, Existing folder, and Copy from profile.
 Give the profile a unique local name, an optional multiline description, and a folder.
@@ -755,8 +786,12 @@ with the `--autostart` argument; turning it off removes the value. With
 
 - Tray icon with the aggregated badge.
 - Left click: show/focus the window of the active mode.
-- Menu: Full / Compact / Icon, Always on top, Load with Windows,
-  Check for updates (or *Restart to update* when an update is ready), Exit.
+- Menu: Full / Compact / Icon, Always on top, Load with Windows, Software
+  rendering, Check for updates (or *Restart to update* when an update is ready),
+  Exit.
+- *Software rendering* shows and toggles the saved Rendering preference (§8). Its
+  restart question is a native Windows message box outside the UI thread, so it
+  is usable while RunBay's own windows are unreadable.
 - Closing the window (× button in the custom title bar) in Full/Compact **hides it to the tray** instead
   of exiting. Exiting is only through the Exit menu.
 - Exiting with active runs → dialog: *Stop all and exit* / *Cancel*.
@@ -774,7 +809,9 @@ discovery cache and the same pipe regardless of the selected folder.
 `--data-dir <path>` creates an isolated instance with its own pipe, settings,
 and runtime files. The selected folder is the single fixed profile. Inventory,
 startup-profile selection, repointing, and removal are locked. Reload is
-available. The override is preserved when RunBay restarts after an update.
+available. The override is preserved when RunBay restarts.
+
+`--renderer hardware|software` sets the rendering mode of one session (§8).
 
 ## 11. Non-functional targets
 
@@ -792,6 +829,7 @@ overload rendering.
 
 ## 12. Design language — Material 3 Expressive
 
+- Windows are drawn with the GPU or the CPU (§8, Rendering).
 - Based on Slint's built-in `material` style, extended with RunBay tokens: M3
   color roles (primary, secondary, tertiary, surface container, error) for
   Light/Dark, Segoe UI typography, neutral desktop surfaces, and a purple
@@ -1190,7 +1228,7 @@ Edit settings (confirmation in *Ask first*):
 
 | Tool | Purpose |
 | --- | --- |
-| `update_settings` | Change settings, except **MCP access** itself, which only the GUI can change |
+| `update_settings` | Change settings, except **MCP access** itself, which only the GUI can change; `renderer` is saved and applies after the user restarts RunBay |
 
 ### 15.4 Agent activity in the GUI
 

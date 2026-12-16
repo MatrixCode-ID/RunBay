@@ -63,7 +63,7 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "settings",
-        "Read settings before changing them. update_settings changes supplied fields only. MCP access can only be changed in the GUI. Other settings include theme, console theme, startup, output limits, and action defaults.",
+        "Read settings before changing them. update_settings changes supplied fields only. MCP access can only be changed in the GUI. Other settings include theme, console theme, renderer, startup, output limits, and action defaults. renderer is hardware (GPU) or software (CPU, for GPU driver problems); a change is only saved and applies after the user restarts RunBay.",
         &["get_settings", "update_settings"],
     ),
     (

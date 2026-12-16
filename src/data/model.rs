@@ -401,6 +401,34 @@ pub enum ConsoleThemePref {
     Dark,
 }
 
+/// How windows are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Renderer {
+    /// With the GPU, through OpenGL.
+    #[default]
+    Hardware,
+    /// With the CPU, for computers whose GPU driver misbehaves.
+    Software,
+}
+
+impl Renderer {
+    /// Reads a command line value, ignoring case.
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Hardware, Self::Software]
+            .into_iter()
+            .find(|renderer| renderer.label().eq_ignore_ascii_case(value))
+    }
+
+    /// The name shown to users.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hardware => "Hardware",
+            Self::Software => "Software",
+        }
+    }
+}
+
 /// Floating icon size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -491,6 +519,8 @@ pub struct Settings {
     pub theme: ThemePref,
     /// Theme used by every console output view.
     pub console_theme: ConsoleThemePref,
+    /// How windows are drawn; a change applies after a restart.
+    pub renderer: Renderer,
     /// Load with Windows.
     pub autostart: bool,
     /// Floating icon size.
@@ -521,6 +551,7 @@ impl Default for Settings {
             single_use_history: 50,
             theme: ThemePref::System,
             console_theme: ConsoleThemePref::Follow,
+            renderer: Renderer::Hardware,
             autostart: false,
             icon_size: IconSize::Medium,
             always_on_top_compact: false,
@@ -556,6 +587,8 @@ pub struct GlobalSettings {
     pub theme: ThemePref,
     /// Theme used by every console output view.
     pub console_theme: ConsoleThemePref,
+    /// How windows are drawn; a change applies after a restart.
+    pub renderer: Renderer,
     /// Load with Windows.
     pub autostart: bool,
     /// Floating icon size.
@@ -581,6 +614,7 @@ impl From<&Settings> for GlobalSettings {
         Self {
             theme: settings.theme,
             console_theme: settings.console_theme,
+            renderer: settings.renderer,
             autostart: settings.autostart,
             icon_size: settings.icon_size,
             always_on_top_compact: settings.always_on_top_compact,
@@ -635,6 +669,7 @@ impl Settings {
             single_use_history: profile.single_use_history,
             theme: global.theme,
             console_theme: global.console_theme,
+            renderer: global.renderer,
             autostart: global.autostart,
             icon_size: global.icon_size,
             always_on_top_compact: global.always_on_top_compact,
@@ -918,8 +953,24 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(s.theme, ThemePref::Dark);
         assert_eq!(s.console_theme, ConsoleThemePref::Follow);
+        assert_eq!(s.renderer, Renderer::Hardware);
         assert_eq!(s.output_line_limit, 10_000);
         assert_eq!(s.mcp_access, McpAccess::AskFirst);
+    }
+
+    #[test]
+    fn renderer_is_a_machine_local_preference() {
+        let settings = Settings {
+            renderer: Renderer::Software,
+            ..Settings::default()
+        };
+        let global = GlobalSettings::from(&settings);
+        let json = serde_json::to_value(&global).unwrap();
+        assert_eq!(json["renderer"], "software");
+        let effective = Settings::effective(&global, &ProfileSettings::default());
+        assert_eq!(effective.renderer, Renderer::Software);
+        let portable = serde_json::to_value(ProfileSettings::from(&settings)).unwrap();
+        assert!(portable.get("renderer").is_none());
     }
 
     #[test]

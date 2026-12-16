@@ -17,6 +17,8 @@ pub enum TrayCommand {
     AlwaysOnTop,
     /// Toggle load with Windows.
     Autostart,
+    /// Toggle the saved Software rendering preference.
+    SoftwareRendering,
     /// Check for updates, or restart to update when one is ready.
     Update,
     /// Exit RunBay.
@@ -34,6 +36,7 @@ pub struct Tray {
     floating: CheckMenuItem,
     on_top: CheckMenuItem,
     autostart: CheckMenuItem,
+    software: CheckMenuItem,
     update: MenuItem,
     last: std::cell::RefCell<(String, bool, bool)>,
 }
@@ -49,6 +52,7 @@ impl Tray {
         let floating = CheckMenuItem::new("Icon", true, false, None);
         let on_top = CheckMenuItem::new("Always on top", true, false, None);
         let autostart = CheckMenuItem::new("Load with Windows", true, false, None);
+        let software = CheckMenuItem::new("Software rendering", true, false, None);
         let update = MenuItem::new("Check for updates", true, None);
         let exit = MenuItem::new("Exit", true, None);
         let menu = Menu::new();
@@ -59,6 +63,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &on_top,
             &autostart,
+            &software,
             &update,
             &PredefinedMenuItem::separator(),
             &exit,
@@ -77,6 +82,7 @@ impl Tray {
             (floating.id().clone(), TrayCommand::Mode(Mode::Icon)),
             (on_top.id().clone(), TrayCommand::AlwaysOnTop),
             (autostart.id().clone(), TrayCommand::Autostart),
+            (software.id().clone(), TrayCommand::SoftwareRendering),
             (update.id().clone(), TrayCommand::Update),
             (exit.id().clone(), TrayCommand::Exit),
         ];
@@ -105,6 +111,7 @@ impl Tray {
             floating,
             on_top,
             autostart,
+            software,
             update,
             last: std::cell::RefCell::new((String::new(), false, false)),
         })
@@ -145,13 +152,14 @@ impl Tray {
     }
 
     /// Updates the check marks.
-    pub fn set_checks(&self, mode: Mode, on_top: bool, autostart: bool) {
+    pub fn set_checks(&self, mode: Mode, on_top: bool, autostart: bool, software: bool) {
         self.full.set_checked(mode == Mode::Full);
         self.compact.set_checked(mode == Mode::Compact);
         self.floating.set_checked(mode == Mode::Icon);
         self.on_top.set_checked(on_top);
         self.on_top.set_enabled(mode != Mode::Full);
         self.autostart.set_checked(autostart);
+        self.software.set_checked(software);
     }
 }
 

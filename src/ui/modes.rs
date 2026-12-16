@@ -116,7 +116,7 @@ impl Controller {
                     window.set_position(PhysicalPosition::new(rect.x, rect.y));
                     window.set_size(PhysicalSize::new(rect.width, rect.height));
                 }
-                let _ = self.modes.compact.show();
+                self.show_native(window);
                 self.apply_taskbar_buttons();
                 if let Some(hwnd) = convert::hwnd(window) {
                     platform::bring_to_front(hwnd);
@@ -138,7 +138,7 @@ impl Controller {
                     self.state.borrow_mut().icon_right = right;
                     window.set_position(PhysicalPosition::new(rect.x, rect.y));
                 }
-                let _ = self.modes.icon.show();
+                self.show_native(window);
                 if let Some(hwnd) = convert::hwnd(window) {
                     platform::set_tool_window(hwnd);
                 }
@@ -636,7 +636,7 @@ impl Controller {
         let window = popup.window();
         window.set_position(PhysicalPosition::new(rect.x, rect.y));
         window.set_size(PhysicalSize::new(rect.width, rect.height));
-        let _ = popup.show();
+        self.show_native(window);
         if let Some(hwnd) = convert::hwnd(window) {
             platform::set_tool_window(hwnd);
             if view != "snackbar" {

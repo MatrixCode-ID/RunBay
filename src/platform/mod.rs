@@ -20,8 +20,9 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE,
-    SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    ASFW_ANY, AllowSetForegroundWindow, IDYES, IsIconic, MB_ICONERROR, MB_ICONQUESTION, MB_OK,
+    MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindow,
 };
 use windows::core::{HSTRING, w};
 
@@ -235,6 +236,20 @@ pub fn copy_text(text: &str) -> Result<()> {
         })();
         let _ = CloseClipboard();
         result
+    }
+}
+
+/// Asks a Yes/No question in a native message box and returns whether Yes was chosen.
+/// It blocks the calling thread, which must not be the UI thread.
+pub fn ask_box(title: &str, text: &str) -> bool {
+    // SAFETY: plain MessageBoxW call with valid strings.
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from(title),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+        ) == IDYES
     }
 }
 

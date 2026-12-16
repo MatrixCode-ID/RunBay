@@ -5,10 +5,21 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize, VecModel};
 
+use super::renderer::ExitReason;
 use super::{Controller, convert, with_controller};
 use crate::data::{LoadedApp, Mode, WindowRect};
 use crate::platform::chrome::{self, Event, Kind, Metrics};
 use crate::platform::{self, monitors, tray::Tray, tray::TrayCommand};
+
+/// The command line of a restarted instance.
+fn restart_arguments(kept: &[String], renderer: Option<&str>) -> Vec<String> {
+    let mut args = vec!["--updated".to_string()];
+    args.extend(kept.iter().cloned());
+    if let Some(renderer) = renderer {
+        args.extend(["--renderer".to_string(), renderer.to_string()]);
+    }
+    args
+}
 
 // Win32 may call back while Slint/winit is already borrowing its window adapter.
 // Defer every UI access until that native message has returned.
@@ -211,6 +222,7 @@ impl Controller {
                 s.autostart = !s.autostart;
                 self.apply_settings(s);
             }
+            TrayCommand::SoftwareRendering => self.toggle_software_rendering(),
             TrayCommand::Update => self.update_command(),
             TrayCommand::Exit => self.request_exit(),
         }
@@ -234,23 +246,33 @@ impl Controller {
             Mode::Compact => s.always_on_top_compact,
             Mode::Icon => s.always_on_top_icon,
         };
-        tray.set_checks(st.mode, on_top, s.autostart);
+        tray.set_checks(
+            st.mode,
+            on_top,
+            s.autostart,
+            s.renderer == crate::data::Renderer::Software,
+        );
     }
 
-    /// Exit through the tray: asks first when actions are running.
-    pub(super) fn request_exit(&self) {
-        let active = self.manager().active();
-        if active.is_empty() {
-            self.exit_now();
-            return;
-        }
-        let names: Vec<String> = active
+    /// The active runs as "app · action".
+    pub(super) fn active_names(&self) -> Vec<String> {
+        self.manager()
+            .active()
             .iter()
             .map(|r| {
                 let i = r.info();
                 format!("{} · {}", i.app_name, i.action_name)
             })
-            .collect();
+            .collect()
+    }
+
+    /// Exit through the tray: asks first when actions are running.
+    pub(super) fn request_exit(&self) {
+        let names = self.active_names();
+        if names.is_empty() {
+            self.exit_now();
+            return;
+        }
         let ui = self.ui();
         ui.set_exit_text(
             format!(
@@ -260,6 +282,7 @@ impl Controller {
             )
             .into(),
         );
+        self.state.borrow_mut().exit_reason = ExitReason::Exit;
         ui.set_exit_visible(true);
         self.switch_mode(Mode::Full);
     }
@@ -269,15 +292,42 @@ impl Controller {
         ui.set_exit_visible(false);
         ui.set_exit_title("Exit RunBay?".into());
         ui.set_exit_button("Stop all and exit".into());
-        let for_update = std::mem::take(&mut self.state.borrow_mut().exit_for_update);
+        ui.set_exit_cancel("Cancel".into());
+        let reason = std::mem::take(&mut self.state.borrow_mut().exit_reason);
         self.end_full_for_dialog();
         if answer == "exit" {
-            if for_update {
-                self.install_update();
-            } else {
-                self.exit_now();
+            match reason {
+                ExitReason::Exit => self.exit_now(),
+                ExitReason::Update => self.install_update(),
+                ExitReason::Renderer => self.restart_for_renderer(),
             }
         }
+    }
+
+    /// Starts RunBay again in the same mode and position, then ends this process. `prepare`
+    /// runs after the active runs have stopped; `undo` runs when the new process cannot
+    /// start, and RunBay stays open. `renderer` is passed on as `--renderer`.
+    pub(super) fn restart(
+        &self,
+        renderer: Option<&str>,
+        prepare: impl FnOnce(&std::path::Path) -> anyhow::Result<()>,
+        undo: impl FnOnce(&std::path::Path),
+    ) -> anyhow::Result<()> {
+        let current = std::env::current_exe()?;
+        self.save_window_state();
+        self.manager().stop_all(Duration::from_secs(10));
+        prepare(&current)?;
+        let started = std::process::Command::new(&current)
+            .args(restart_arguments(&self.restart_args, renderer))
+            .spawn();
+        if let Err(e) = started {
+            undo(&current);
+            return Err(e.into());
+        }
+        *self.tray.borrow_mut() = None;
+        // Release the pipe so the new instance can take it over.
+        let _ = slint::quit_event_loop();
+        Ok(())
     }
 
     fn exit_now(&self) {
@@ -494,11 +544,29 @@ impl Controller {
     /// Gives the Full window keyboard focus in front of other windows.
     pub(super) fn focus_full(&self) {
         let ui = self.ui();
-        let _ = ui.show();
+        self.show_native(ui.window());
         self.apply_taskbar_buttons();
         self.restore_full_maximized();
         if let Some(hwnd) = convert::hwnd(ui.window()) {
             platform::bring_to_front(hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restart_arguments;
+
+    #[test]
+    fn a_restart_keeps_the_data_folder_and_only_a_given_renderer() {
+        let kept = ["--data-dir".to_string(), "data".to_string()];
+        assert_eq!(
+            restart_arguments(&kept, None),
+            ["--updated", "--data-dir", "data"]
+        );
+        assert_eq!(
+            restart_arguments(&kept, Some("software")),
+            ["--updated", "--data-dir", "data", "--renderer", "software"]
+        );
     }
 }

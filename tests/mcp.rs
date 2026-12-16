@@ -823,6 +823,77 @@ fn restart_fails_inflight_call_and_preserves_initialized_client() {
 }
 
 #[test]
+fn bridge_reconnects_after_a_restart_for_the_rendering_mode() {
+    // With the `initialize` handshake (Codex), then with inline metadata (Claude Code).
+    for meta in [None, Some(modern_meta("Modern Agent"))] {
+        check_renderer_restart(meta);
+    }
+}
+
+fn check_renderer_restart(meta: Option<Value>) {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let mut instance = Instance::start(&data, "unrestricted");
+    let mut client = match meta {
+        None => Client::connect(&data),
+        Some(_) => Client::start(&data),
+    };
+    let (error, settings) = client.call_with_meta("get_settings", json!({}), meta.clone());
+    assert!(!error, "{settings}");
+    assert_eq!(settings["renderer"], "hardware");
+    let (error, message) = client.call_with_meta(
+        "update_settings",
+        json!({"renderer":"vulkan"}),
+        meta.clone(),
+    );
+    assert!(error, "{message}");
+    let (error, settings) = client.call_with_meta(
+        "update_settings",
+        json!({"renderer":"software"}),
+        meta.clone(),
+    );
+    assert!(!error, "{settings}");
+    assert_eq!(settings["renderer"], "software");
+    assert_eq!(
+        settings["theme"], "system",
+        "other settings must not change"
+    );
+    assert!(
+        instance.child.try_wait().unwrap().is_none(),
+        "an agent's change must not restart RunBay"
+    );
+
+    // RunBay restarts itself with --updated while the previous process still exits.
+    let mut replacement = Command::new(EXE)
+        .args(["--updated", "--headless", "--data-dir"])
+        .arg(&data)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(instance);
+    let mut params = json!({"name":"get_settings","arguments":{}});
+    if let Some(meta) = meta {
+        params["_meta"] = meta;
+    }
+    let mut response = client.request("tools/call", params.clone());
+    if response["error"]["code"] == -32000 {
+        // The call was in flight while the pipe closed; agents are told to retry.
+        response = client.request("tools/call", params);
+    }
+    let settings = &response["result"]["structuredContent"];
+    assert_eq!(settings["renderer"], "software");
+    assert!(
+        replacement.try_wait().unwrap().is_none(),
+        "the bridge must reach the restarted instance"
+    );
+    let _ = replacement.kill();
+    let _ = replacement.wait();
+}
+
+#[test]
 fn stalled_reconnect_fails_held_requests_and_retries_on_next_call() {
     use runbay::ipc::pipe::{PipeServer, pipe_name};
     use std::sync::{

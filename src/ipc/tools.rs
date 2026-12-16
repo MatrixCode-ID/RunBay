@@ -1150,6 +1150,9 @@ fn update_settings(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Val
     if let Some(v) = parse::<crate::data::ConsoleThemePref>(args, "console_theme")? {
         s.console_theme = v;
     }
+    if let Some(v) = parse::<crate::data::Renderer>(args, "renderer")? {
+        s.renderer = v;
+    }
     if let Some(v) = opt_bool(args, "autostart") {
         s.autostart = v;
     }
@@ -1205,9 +1208,14 @@ fn update_settings(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Val
         s.auto_update = v;
     }
     host.save_settings(&before, &s)?;
+    let restart = if s.renderer == before.renderer {
+        ""
+    } else {
+        ". The rendering mode changes after a restart"
+    };
     host.changed(
         agent,
-        format!("{agent} changed the settings"),
+        format!("{agent} changed the settings{restart}"),
         Undo::Settings(Box::new(before)),
     );
     Ok(serde_json::to_value(&s)?)

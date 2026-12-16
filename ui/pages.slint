@@ -144,6 +144,8 @@ export global SettingsBridge {
     callback connect-client(int);
     in-out property <int> theme-index;
     in-out property <int> console-theme-index;
+    in-out property <int> renderer-index;
+    in-out property <string> renderer-hint;
     in-out property <bool> autostart;
     in-out property <int> icon-size-index;
     in-out property <bool> top-compact;
@@ -1424,6 +1426,20 @@ export component SettingsPage inherits Rectangle {
                                             width: 200px;
                                             model: ["Follow UI", "Light", "Dark"];
                                             current-index <=> console-theme-index;
+                                            selected => {
+                                                root.changed();
+                                            }
+                                        }
+                                    }
+                                    SettingsRow {
+                                        label: "Rendering";
+                                        hint: SettingsBridge.renderer-hint;
+                                        Dropdown {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Rendering";
+                                            width: 200px;
+                                            model: ["Hardware", "Software"];
+                                            current-index <=> SettingsBridge.renderer-index;
                                             selected => {
                                                 root.changed();
                                             }

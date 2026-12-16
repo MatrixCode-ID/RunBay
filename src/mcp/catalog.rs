@@ -390,13 +390,14 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "update_settings",
-        description: "Change RunBay settings. MCP access can only be changed in RunBay itself.",
+        description: "Change RunBay settings. MCP access can only be changed in RunBay itself. A renderer change is saved and applies after the user restarts RunBay.",
         read_only: false,
         schema: || {
             object(
                 json!({
                     "theme": { "type": "string", "enum": ["system", "light", "dark"] },
                     "console_theme": { "type": "string", "enum": ["follow", "light", "dark"] },
+                    "renderer": { "type": "string", "enum": ["hardware", "software"], "description": "How windows are drawn. Applies after RunBay restarts; this call never restarts it." },
                     "autostart": { "type": "boolean" },
                     "icon_size": { "type": "string", "enum": ["small", "medium", "large"] },
                     "always_on_top_compact": { "type": "boolean" },

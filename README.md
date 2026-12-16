@@ -25,6 +25,7 @@ list, or a floating icon that stays on top.
   the screen edge.
 - Always on top, system tray, load with Windows, and remembered window positions.
 - An MCP server for coding agents, with confirmation dialogs and Undo.
+- Hardware (GPU) or Software (CPU) rendering.
 - Automatic updates from GitHub Releases, verified with SHA-256.
 - Material 3 Expressive design, built with Rust and [Slint](https://slint.dev).
 
@@ -80,6 +81,20 @@ when you choose **Restart to update**. Your `data\` folder is never touched.
 
 The environment of every script includes `RUNBAY_APP_ID`, `RUNBAY_ACTION_ID`,
 `RUNBAY_RUN_ID`, and `RUNBAY_APP_DIR` (the app's data folder).
+
+### Wrong or blank windows
+
+RunBay draws with the GPU by default. When a graphics driver leaves the windows
+blank or garbled, right-click the tray icon, choose **Software rendering**, and
+restart when asked. The same choice is in **Settings > Appearance > Rendering**.
+If RunBay does not get that far, exit it and start it once with:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\RunBay\RunBay.exe" --renderer software
+```
+
+`--renderer` applies to that start only, so save the choice in Settings. After a
+start with the GPU that did not finish, RunBay uses Software by itself once.
 
 ## Profiles
 

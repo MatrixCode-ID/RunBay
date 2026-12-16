@@ -7,7 +7,7 @@ use slint::ComponentHandle;
 use super::Controller;
 use super::editor::{parse_retention, retention_controls, when_running_index, when_running_of};
 use crate::SettingsBridge;
-use crate::data::{ConsoleThemePref, IconSize, McpAccess, Settings, ThemePref};
+use crate::data::{ConsoleThemePref, IconSize, McpAccess, Renderer, Settings, ThemePref};
 use crate::platform::autostart;
 
 impl Controller {
@@ -104,6 +104,7 @@ impl Controller {
         let ui = self.ui();
         let g = ui.global::<SettingsBridge>();
         self.apply_console_theme();
+        self.refresh_renderer();
         g.set_theme_index(match s.theme {
             ThemePref::System => 0,
             ThemePref::Light => 1,
@@ -159,6 +160,10 @@ impl Controller {
             1 => ConsoleThemePref::Light,
             2 => ConsoleThemePref::Dark,
             _ => ConsoleThemePref::Follow,
+        };
+        s.renderer = match g.get_renderer_index() {
+            1 => Renderer::Software,
+            _ => Renderer::Hardware,
         };
         s.autostart = g.get_autostart();
         s.icon_size = match g.get_icon_size_index() {
@@ -231,6 +236,7 @@ impl Controller {
             self.apply_console_theme();
         }
         self.apply_mode_settings();
+        self.refresh_renderer();
         self.refresh_tray();
     }
 
@@ -285,8 +291,12 @@ impl Controller {
         let weak = Rc::downgrade(self);
         g.on_changed(move || {
             if let Some(c) = weak.upgrade() {
+                let before = c.settings().read().unwrap().renderer;
                 let new = c.settings_from_page();
                 c.apply_settings(new);
+                if c.settings().read().unwrap().renderer != before {
+                    c.ask_renderer_restart();
+                }
             }
         });
         let weak = Rc::downgrade(self);

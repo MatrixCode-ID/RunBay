@@ -291,6 +291,7 @@ export component MainWindow inherits Window {
     in property <string> exit-text;
     in property <string> exit-title: "Exit RunBay?";
     in property <string> exit-button: "Stop all and exit";
+    in property <string> exit-cancel: "Cancel";
     in property <bool> update-ready;
 
     // whenRunning "ask" dialog.
@@ -980,7 +981,7 @@ export component MainWindow inherits Window {
             alignment: end;
             spacing: 8px;
             PillButton {
-                text: "Cancel";
+                text: exit-cancel;
                 clicked => { root.exit-answer("cancel"); }
             }
             PillButton {

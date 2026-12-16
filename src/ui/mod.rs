@@ -13,6 +13,7 @@ mod modes;
 mod native;
 mod output_selection;
 mod profiles;
+mod renderer;
 mod selection;
 mod settings;
 mod updates;
@@ -48,24 +49,8 @@ pub struct Options {
     pub headless: bool,
     /// `data_dir` was given with `--data-dir` (kept when restarting after an update).
     pub custom_data_dir: bool,
-}
-
-/// Selects the femtovg (OpenGL) renderer, or the software renderer when OpenGL is missing.
-fn select_backend() {
-    let femtovg = slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .renderer_name("femtovg".into())
-        .select();
-    if let Err(e) = femtovg {
-        log::warn!("femtovg renderer unavailable ({e}); using the software renderer");
-        if let Err(e) = slint::BackendSelector::new()
-            .backend_name("winit".into())
-            .renderer_name("software".into())
-            .select()
-        {
-            log::error!("cannot select the software renderer: {e}");
-        }
-    }
+    /// Rendering mode of this session (`--renderer`), as typed.
+    pub renderer: Option<String>,
 }
 
 /// Runs the GUI until the window closes. `listener` is the bound single instance pipe.
@@ -94,7 +79,20 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         listener.serve(move |pipe| handle_connection(&host, pipe));
         return Ok(());
     }
-    select_backend();
+    let marker = renderer::StartMarker::new(profiles.runtime_path());
+    let failed_start = marker.take_failed();
+    let saved_renderer = profiles.current().settings.read().unwrap().renderer;
+    let choice = renderer::choose(options.renderer.as_deref(), failed_start, saved_renderer);
+    let active_renderer = renderer::select_backend(choice.renderer);
+    log::info!(
+        "{} rendering{}",
+        active_renderer.label(),
+        if choice.fallback {
+            " after a failed hardware start"
+        } else {
+            ""
+        }
+    );
     let host = Host::with_profiles(profiles.clone(), Arc::new(agent::UiAgent));
     let window = MainWindow::new().context("cannot create the window")?;
     window.set_version(crate::VERSION.into());
@@ -115,6 +113,7 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         update: RefCell::new(updates::UpdateUi::default()),
         update_timer: RefCell::new(None),
         clock_timer: RefCell::new(None),
+        renderer: renderer::Session::new(active_renderer, options.renderer.clone(), marker),
         restart_args: if options.custom_data_dir {
             vec![
                 "--data-dir".to_string(),
@@ -172,9 +171,24 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     if profiles.error().is_none() {
         controller.show_window();
     }
+    if choice.fallback {
+        controller.explain_fallback();
+    }
     controller.start_update_checks();
-    slint::run_event_loop_until_quit().context("the event loop failed")?;
+    // A window that cannot be created ends the process with the failed-start marker in
+    // place, so the next start uses Software.
+    let shown = match controller.renderer.take_failure() {
+        Some(e) => Err(anyhow::anyhow!(e)),
+        None => slint::run_event_loop_until_quit()
+            .context("the event loop failed")
+            .and_then(|()| match controller.renderer.take_failure() {
+                Some(e) => Err(anyhow::anyhow!(e)),
+                None => Ok(()),
+            }),
+    };
     profiles.current().manager.stop_all(Duration::from_secs(5));
+    shown.context("RunBay cannot draw its window")?;
+    controller.renderer.finished();
     Ok(())
 }
 
@@ -249,8 +263,8 @@ struct State {
     full_for_dialog: bool,
     /// The floating icon sits on the right edge (its popup opens to the left).
     icon_right: bool,
-    /// The exit dialog is the "restart to update" question.
-    exit_for_update: bool,
+    /// What the exit dialog asks about.
+    exit_reason: renderer::ExitReason,
 }
 
 struct Controller {
@@ -268,7 +282,9 @@ struct Controller {
     update_timer: RefCell<Option<Rc<slint::Timer>>>,
     /// Advances `Clock.now` once a second while runs are active; `None` while idle.
     clock_timer: RefCell<Option<slint::Timer>>,
-    /// Arguments passed again when RunBay restarts itself.
+    /// The rendering mode of this session.
+    renderer: renderer::Session,
+    /// Arguments passed again when RunBay restarts itself, and in MCP client setups.
     restart_args: Vec<String>,
 }
 
@@ -302,6 +318,7 @@ impl Controller {
         self.modes.compact.set_theme_mode(mode);
         ui.global::<crate::SettingsBridge>().set_theme_index(mode);
         ui.invoke_set_theme(mode);
+        self.refresh_renderer();
         self.modes.compact.invoke_set_theme(mode);
         self.modes.icon.invoke_set_theme(mode);
         self.modes.popup.invoke_set_theme(mode);

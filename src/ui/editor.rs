@@ -1467,6 +1467,11 @@ mod tests {
             update: RefCell::new(super::super::updates::UpdateUi::default()),
             update_timer: RefCell::new(None),
             clock_timer: RefCell::new(None),
+            renderer: super::super::renderer::Session::new(
+                crate::data::Renderer::Software,
+                None,
+                super::super::renderer::StartMarker::new(folder.path()),
+            ),
             restart_args: Vec::new(),
         });
         controller.bind_editor();
@@ -1880,6 +1885,27 @@ mod tests {
         assert_eq!(saved.default_when_running, WhenRunning::Parallel);
         assert_eq!(saved.default_retention.build, Retention::Forever);
         assert_eq!(saved.single_use_history, 73);
+
+        // The session renders in Software: saving that choice needs no restart, and
+        // another choice asks for one. Later keeps the choice.
+        assert!(settings.get_renderer_hint().contains("uses Software"));
+        settings.set_renderer_index(1);
+        settings.invoke_changed();
+        assert!(!ui.get_exit_visible());
+        assert!(!settings.get_renderer_hint().contains("This session"));
+        settings.set_renderer_index(0);
+        settings.invoke_changed();
+        assert!(ui.get_exit_visible());
+        assert_eq!(ui.get_exit_button(), "Restart now");
+        assert_eq!(ui.get_exit_cancel(), "Later");
+        controller.exit_answer("cancel");
+        assert!(!ui.get_exit_visible());
+        assert_eq!(ui.get_exit_cancel(), "Cancel");
+        assert_eq!(
+            controller.store().load_settings().renderer,
+            crate::data::Renderer::Hardware
+        );
+
         settings.set_single_use_history("1001".into());
         settings.invoke_changed();
         assert_eq!(controller.store().load_settings().single_use_history, 73);

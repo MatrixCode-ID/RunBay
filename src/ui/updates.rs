@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use slint::SharedString;
 
+use super::renderer::ExitReason;
 use super::{Controller, with_controller};
 use crate::platform;
 use crate::update::{self, Release, UpdateState};
@@ -166,7 +167,7 @@ impl Controller {
             )
             .into(),
         );
-        self.state.borrow_mut().exit_for_update = true;
+        self.state.borrow_mut().exit_reason = ExitReason::Update;
         ui.set_about_visible(false);
         ui.set_exit_visible(true);
         self.show_full_for_dialog();
@@ -177,27 +178,16 @@ impl Controller {
         let Some((release, exe)) = self.update.borrow().ready.clone() else {
             return;
         };
-        let result = (|| -> anyhow::Result<()> {
-            let current = std::env::current_exe()?;
-            self.save_window_state();
-            self.manager().stop_all(Duration::from_secs(10));
-            update::swap(&current, &exe)?;
-            let mut args = vec!["--updated".to_string()];
-            args.extend(self.restart_args.iter().cloned());
-            if let Err(e) = std::process::Command::new(&current).args(&args).spawn() {
+        let result = self.restart(
+            self.renderer.argument.as_deref(),
+            |current| update::swap(current, &exe),
+            |current| {
                 // The new executable is in place but did not start; put the old one back.
-                let _ = std::fs::rename(update::old_path(&current), &current);
-                return Err(e.into());
-            }
-            Ok(())
-        })();
+                let _ = std::fs::rename(update::old_path(current), current);
+            },
+        );
         match result {
-            Ok(()) => {
-                log::info!("restarting into {}", release.version);
-                *self.tray.borrow_mut() = None;
-                // Release the pipe so the new instance can take it over.
-                let _ = slint::quit_event_loop();
-            }
+            Ok(()) => log::info!("restarting into {}", release.version),
             Err(e) => {
                 let folder = exe.parent().map(|p| p.display().to_string());
                 self.snackbar(format!(
