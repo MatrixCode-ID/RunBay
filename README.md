@@ -182,7 +182,8 @@ Use `git push` or `git push private work-bench` for development. Publish only
   `--visit-modes` shows every mode once after startup (measurements), and
   `RUNBAY_UPDATE_API` replaces the GitHub API URL.
 - `scripts\measure-memory.cmd <path-to-a-release-RunBay.exe>` measures memory, idle CPU
-  time, and startup time in every display mode and with both rendering modes. It uses a
+  time, startup time, and the time to show a hidden window again, in every display mode
+  and with both rendering modes. It uses a
   disposable data folder with placeholder apps, never the installed RunBay, and writes
   JSON and Markdown reports to `../.artefacts/RunBay/memory`. `-OutputFolder`,
   `-Repetitions`, `-Renderers`, and `-Scenarios` narrow it down.

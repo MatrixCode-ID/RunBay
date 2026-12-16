@@ -308,7 +308,7 @@ as alpha.2 in the same position with `RunBay.exe.old` removed.
 | --- | --- | --- |
 | Startup < 300 ms | 383 ms first start, ~30 ms afterwards (process start until the window exists) | met when warm; first start slightly above |
 | Idle CPU ~0% | 0 ms CPU over 10 s idle | met |
-| Idle memory (Full) < 60 MB | 171.6 MB working set (femtovg) | **not met** — moved to [memory-footprint plan](../unexecuted/memory-footprint.md) on the user's instruction (no memory optimization in this execution) |
+| Idle memory (Full) < 60 MB | 171.6 MB working set (femtovg) | **not met** — moved to [memory-footprint plan](memory-footprint.md) on the user's instruction (no memory optimization in this execution) |
 | Compact/Icon < 30 MB | not measured | see the memory plan |
 
 Release executable size: 27 MB.
@@ -357,7 +357,7 @@ Release executable size: 27 MB.
 2. M6: Material 3 Expressive pass (e.g. monospace font in the script editor, the
    pulsing agent button, native title bar color in light mode), error handling review,
    README screenshots.
-3. Memory footprint: [plan/unexecuted/memory-footprint.md](../unexecuted/memory-footprint.md)
+3. Memory footprint: [plan/executed/memory-footprint.md](memory-footprint.md)
    (proposed decisions need the user's confirmation).
 
 ## Closure (2026-12-16)
@@ -372,4 +372,4 @@ The user decided to close this plan. The report above describes the state on
 | M6: Material 3 Expressive pass | Done in separate plans: [settings-material-expressive.md](settings-material-expressive.md) and [custom-window-chrome.md](custom-window-chrome.md). |
 | M6: error handling review | No full review was recorded. The startup panic caused by an invalid `app.json` was fixed separately ([idea note](../../doc/ideas/errored-app-startup-panic.md)). The review moved to [doc/ideas/error-handling-review.md](../../doc/ideas/error-handling-review.md). |
 | M6: README screenshots | Not done; moved to [doc/ideas/readme-screenshots.md](../../doc/ideas/readme-screenshots.md). |
-| Memory targets | Not met at the last measurement; handled by [plan/unexecuted/memory-footprint.md](../unexecuted/memory-footprint.md). |
+| Memory targets | Not met at the last measurement; handled by [plan/executed/memory-footprint.md](memory-footprint.md). |

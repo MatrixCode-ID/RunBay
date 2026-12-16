@@ -834,11 +834,17 @@ the saved mode.
 | Aspect | Target |
 | --- | --- |
 | Startup until the window is shown | < 300 ms (cold start, SSD) |
-| Idle memory (Icon/Compact mode) | < 30 MB working set |
-| Memory in Full with 10,000 output lines | < 60 MB |
+| Idle memory with Software rendering | < 30 MB in Icon and Compact, < 60 MB in Full with 10,000 output lines |
+| Idle memory with Hardware rendering | < 146 MB in Icon, < 151 MB in Compact, < 117 MB in Full with 10,000 output lines, < 75 MB hidden to the tray |
+| Showing a hidden window | < 300 ms |
 | Idle CPU | ~0%: no redraw or polling while there is no output |
 | Distribution | A single executable, no installer or extra runtime; a fresh installation initializes `data/` next to the executable |
 | Data writes | Atomic; a corrupted data file does not stop the application (that app is marked as errored) |
+
+Memory is the working set after 10 s without activity, measured with
+`scripts/measure-memory.cmd`. The Hardware values are the measured results plus 10%;
+most of that memory belongs to the graphics driver, so they depend on the GPU. The
+working set is never trimmed artificially.
 
 Process output is batched to the UI (e.g. every 50 ms) so heavy output does not
 overload rendering.

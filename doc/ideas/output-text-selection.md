@@ -70,4 +70,5 @@ no extra elements are created. It fits well with the planned attribute rendering
   which Slint rounds up to a whole pixel (7.62 px becomes 8 px), so the error grows
   with the column.
 - 2026-12-16 (user): fix it as part of the
-  [memory footprint plan](../../plan/unexecuted/memory-footprint.md), step 1.
+  [memory footprint plan](../../plan/executed/memory-footprint.md), step 1.
+- 2026-12-16: Fixed. Highlight, hit testing, and copied text use the same width.

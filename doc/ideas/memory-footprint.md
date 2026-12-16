@@ -1,7 +1,7 @@
 # Memory footprint
 
 - **Date:** 2026-10-24
-- **Status:** planned — [plan/unexecuted/memory-footprint.md](../../plan/unexecuted/memory-footprint.md)
+- **Status:** planned — [plan/executed/memory-footprint.md](../../plan/executed/memory-footprint.md)
 
 ## Context
 
@@ -34,3 +34,8 @@ about 30 ms warm; idle CPU was 0 ms over 10 s, so the CPU target is met.
 ## Open questions
 
 None. The plan holds the final decisions.
+
+## Execution
+
+- 2026-12-16: The plan was executed. Software meets its targets, and the Hardware
+  targets are recorded in the specification (§11). The plan holds the measurements.

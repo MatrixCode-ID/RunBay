@@ -221,19 +221,39 @@ function Measure-Once([string] $Renderer, [string] $Scenario) {
         $cpu = $process.TotalProcessorTime
         Start-Sleep -Seconds $IdleSeconds
         $process.Refresh()
+        $idle = $process.TotalProcessorTime - $cpu
+        $workingSet = $process.WorkingSet64
+        $private = $process.PrivateMemorySize64
         $session = Select-String -LiteralPath $log -Pattern '(Hardware|Software) rendering' | Select-Object -First 1
         $drivers = @($process.Modules | Where-Object {
                 $_.FileName -match '\\DriverStore\\' -or $_.ModuleName -match '^(opengl32|d3d\w*|dxgi|dxcore|libEGL|libGLESv2)\.dll$'
             } | ForEach-Object { $_.ModuleName.ToLowerInvariant() } | Sort-Object -Unique)
+        $visible = [NativeWindows]::Visible($process.Id).Length
+        $reopen = $null
+        if ($Scenario -eq 'tray') {
+            # A second start asks the first one to show its window. The value includes the
+            # start of that second process.
+            $start.Arguments = '--no-activate --data-dir "{0}"' -f $data
+            $watch.Restart()
+            $second = [Diagnostics.Process]::Start($start)
+            while ([NativeWindows]::Visible($process.Id).Length -eq 0) {
+                if ($watch.Elapsed.TotalSeconds -gt 30) { throw 'The hidden window did not open again.' }
+                Start-Sleep -Milliseconds 2
+            }
+            $reopen = $watch.ElapsedMilliseconds
+            if (-not $second.WaitForExit(5000)) { $second.Kill(); $second.WaitForExit() }
+            $second.Dispose()
+        }
         return [pscustomobject] @{
             renderer       = $Renderer
             scenario       = $Scenario
             rendering      = $session.Matches[0].Groups[1].Value.ToLowerInvariant()
-            workingSetMB   = [Math]::Round($process.WorkingSet64 / 1MB, 1)
-            privateMB      = [Math]::Round($process.PrivateMemorySize64 / 1MB, 1)
-            idleCpuMs      = [Math]::Round(($process.TotalProcessorTime - $cpu).TotalMilliseconds)
+            workingSetMB   = [Math]::Round($workingSet / 1MB, 1)
+            privateMB      = [Math]::Round($private / 1MB, 1)
+            idleCpuMs      = [Math]::Round($idle.TotalMilliseconds)
             windowMs       = $window
-            visibleWindows = [NativeWindows]::Visible($process.Id).Length
+            reopenMs       = $reopen
+            visibleWindows = $visible
             graphics       = $drivers
         }
     }
@@ -266,6 +286,7 @@ foreach ($renderer in $Renderers) {
             $sample = Measure-Once $renderer $scenario
             $samples += $sample
             Write-Host ("    {0} MB working set, {1} MB private, {2} ms CPU while idle, window after {3} ms" -f $sample.workingSetMB, $sample.privateMB, $sample.idleCpuMs, $sample.windowMs)
+            if ($null -ne $sample.reopenMs) { Write-Host "    hidden window open again after $($sample.reopenMs) ms" }
         }
     }
 }
@@ -282,6 +303,7 @@ $medians = foreach ($key in $keys) {
         privateMB      = Get-Median $group.Group.privateMB
         idleCpuMs      = Get-Median $group.Group.idleCpuMs
         windowMs       = Get-Median $group.Group.windowMs
+        reopenMs       = if ($null -ne $first.reopenMs) { Get-Median $group.Group.reopenMs } else { $null }
         visibleWindows = $first.visibleWindows
         graphics       = $first.graphics
     }
@@ -308,6 +330,8 @@ foreach ($renderer in $Renderers) {
     $graphics = @($medians | Where-Object renderer -eq $renderer | ForEach-Object { $_.graphics } | Sort-Object -Unique)
     $names = if ($graphics.Count) { $graphics -join ', ' } else { 'none' }
     $lines += '', "Loaded graphics modules: $names", ''
+    $reopened = $medians | Where-Object { $_.renderer -eq $renderer -and $null -ne $_.reopenMs }
+    if ($reopened) { $lines += "A hidden window opens again after $($reopened.reopenMs) ms.", '' }
 }
 [IO.File]::WriteAllText((Join-Path $OutputFolder 'memory.md'), ($lines -join "`n"), $utf8)
 $lines | ForEach-Object { Write-Host $_ }
