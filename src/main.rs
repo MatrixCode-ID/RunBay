@@ -16,6 +16,7 @@ fn main() {
         custom_data_dir: false,
         renderer: None,
         no_activate: false,
+        visit_modes: false,
     };
     let mut mcp = false;
     let mut updated = false;
@@ -31,6 +32,8 @@ fn main() {
             "--headless" => options.headless = true,
             // Development option: windows open without taking the focus (measurements).
             "--no-activate" => options.no_activate = true,
+            // Development option: show every mode once after startup (measurements).
+            "--visit-modes" => options.visit_modes = true,
             // Rendering mode of this session only: `hardware` or `software`.
             "--renderer" => options.renderer = Some(args.next().unwrap_or_default()),
             // Development option: use another data folder (tests, side-by-side debugging).

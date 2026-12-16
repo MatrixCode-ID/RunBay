@@ -53,6 +53,8 @@ pub struct Options {
     pub renderer: Option<String>,
     /// Development option: windows open without taking the focus.
     pub no_activate: bool,
+    /// Development option: show every mode once after startup.
+    pub visit_modes: bool,
 }
 
 /// Runs the GUI until the window closes. `listener` is the bound single instance pipe.
@@ -176,6 +178,9 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     }
     if choice.fallback {
         controller.explain_fallback();
+    }
+    if options.visit_modes {
+        controller.visit_modes();
     }
     controller.start_update_checks();
     // A window that cannot be created ends the process with the failed-start marker in

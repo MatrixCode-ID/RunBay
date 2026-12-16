@@ -178,8 +178,14 @@ Use `git push` or `git push private work-bench` for development. Publish only
   Claude configuration directory, and an explicit `--data-dir` fixture.
 - Development options: `--data-dir <path>` uses another data folder (with its own
   pipe and fixed profile, bypassing the normal Registry configuration), `--headless` serves the pipe
-  without a window (tests), `--no-activate` opens windows without taking the focus
-  (measurements), and `RUNBAY_UPDATE_API` replaces the GitHub API URL.
+  without a window (tests), `--no-activate` opens windows without taking the focus and
+  `--visit-modes` shows every mode once after startup (measurements), and
+  `RUNBAY_UPDATE_API` replaces the GitHub API URL.
+- `scripts\measure-memory.cmd <path-to-a-release-RunBay.exe>` measures memory, idle CPU
+  time, and startup time in every display mode and with both rendering modes. It uses a
+  disposable data folder with placeholder apps, never the installed RunBay, and writes
+  JSON and Markdown reports to `../.artefacts/RunBay/memory`. `-OutputFolder`,
+  `-Repetitions`, `-Renderers`, and `-Scenarios` narrow it down.
 - Releases are published by the workflow in `.github/workflows/release.yml`; see
   [doc/ReleaseNote/README.md](doc/ReleaseNote/README.md).
 

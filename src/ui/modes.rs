@@ -111,6 +111,32 @@ impl Controller {
         self.refresh_tray();
     }
 
+    /// Shows Compact, Icon, and the Icon popup for a second each and returns to the
+    /// saved mode, so the memory that they leave behind can be measured.
+    pub(super) fn visit_modes(&self) {
+        let last = self.state.borrow().mode;
+        let timer = Rc::new(slint::Timer::default());
+        let keep = timer.clone();
+        let step = std::cell::Cell::new(0);
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(1),
+            move || {
+                step.set(step.get() + 1);
+                with_controller(|c| match step.get() {
+                    1 => c.switch_mode(Mode::Compact),
+                    2 => c.switch_mode(Mode::Icon),
+                    3 => c.show_icon_popup("apps"),
+                    _ => {
+                        keep.stop();
+                        c.switch_mode(last);
+                        log::info!("visited every mode");
+                    }
+                });
+            },
+        );
+    }
+
     /// Shows the window of the active mode.
     pub(super) fn show_window(&self) {
         let state = self.host.profiles.window_state();

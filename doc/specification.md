@@ -813,7 +813,9 @@ available. The override is preserved when RunBay restarts.
 
 `--renderer hardware|software` sets the rendering mode of one session (§8).
 `--no-activate` is a development option for measurements: windows open without
-taking the focus, and the Icon popup stays open without it.
+taking the focus, and the Icon popup stays open without it. `--visit-modes` is one
+too: it shows Compact, Icon, and the Icon popup once after startup and returns to
+the saved mode.
 
 ## 11. Non-functional targets
 

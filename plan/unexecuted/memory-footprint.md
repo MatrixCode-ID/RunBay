@@ -280,15 +280,29 @@ Commit: `Record memory results and targets`
 
 Filled in during execution. One table per renderer, in MB, working set / private bytes.
 
+### Hardware
+
 | Scenario | Baseline | Step 5 | Step 6 | Step 7 | Step 8 | Target |
 | --- | --- | --- | --- | --- | --- | --- |
-| Full without output | | | | | | |
-| Full with 10,000 lines | | | | | | |
-| Compact | | | | | | |
-| Icon | | | | | | |
-| Hidden to the tray | | | | | | |
-| Full after all modes | | | | | | |
-| 10 apps × 5 finished runs | | | | | | |
+| Full without output | 172.9 / 371.3 | | | | | |
+| Full with 10,000 lines | 167.1 / 342.5 | | | | | |
+| Compact | 167.3 / 361.5 | | | | | |
+| Icon | 164.1 / 360.1 | | | | | |
+| Hidden to the tray | 172.8 / 371.3 | | | | | |
+| Full after all modes | 143.8 / 336.8 | | | | | |
+| 10 apps x 5 finished runs | 225.5 / 387.3 | | | | | |
+
+### Software
+
+| Scenario | Baseline | Step 5 | Step 6 | Step 7 | Step 8 | Target |
+| --- | --- | --- | --- | --- | --- | --- |
+| Full without output | 30 / 8.7 | | | | | |
+| Full with 10,000 lines | 46.9 / 21.6 | | | | | |
+| Compact | 27.2 / 5.9 | | | | | |
+| Icon | 26 / 5.2 | | | | | |
+| Hidden to the tray | 30.1 / 8.8 | | | | | |
+| Full after all modes | 31.5 / 10 | | | | | |
+| 10 apps x 5 finished runs | 114.4 / 97.7 | | | | | |
 
 ## 8. Risks and fallbacks
 
