@@ -9,7 +9,7 @@ backed by PowerShell scripts, and watch their output live — no more piles of
 console windows and desktop shortcuts. RunBay works as a full window, a compact
 list, or a floating icon that stays on top.
 
-> **Status:** alpha. See [doc/specification.md](doc/specification.md) for the full
+> **Status:** stable. See [doc/specification.md](doc/specification.md) for the full
 > behavior and [Releases](https://github.com/MatrixCode-ID/RunBay/releases) for
 > downloads.
 
