@@ -5,9 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -16,11 +14,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, FixedOffset, Local, SubsecRound};
 use windows::Win32::Foundation::{ERROR_BROKEN_PIPE, HANDLE};
-use windows::Win32::System::{Pipes::PeekNamedPipe, Threading::CREATE_NO_WINDOW};
+use windows::Win32::System::Pipes::PeekNamedPipe;
 
 use super::job::Job;
 use super::output::OutputBuffer;
 use super::shell;
+use super::spawn;
 use crate::ansi;
 use crate::data::{
     ActionDef, ActionKind, AppDef, ChildProcesses, History, LoadedApp, Retention, RunRecord,
@@ -768,21 +767,21 @@ impl RunManager {
         sink: &mut Sink,
     ) -> Result<i32> {
         let job = Arc::new(Job::new()?);
-        let mut child = Command::new(shell_path)
-            .args(shell::script_args(script))
-            .current_dir(working_dir)
-            .env_remove(crate::platform::RELEASE_ON_HIDE)
-            .envs(env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .spawn()
-            .with_context(|| format!("cannot start {}", shell_path.display()))?;
-        if let Err(e) = job.assign(&child) {
-            let _ = child.kill();
-            return Err(e);
-        }
+        let args = shell::script_args(script);
+        let environment = spawn::environment(&[crate::platform::RELEASE_ON_HIDE], env);
+        let spawn::Spawned {
+            process,
+            stdout,
+            stderr,
+        } = spawn::spawn_in_job(
+            &spawn::Spec {
+                program: shell_path,
+                args: &args,
+                current_dir: working_dir,
+                env: &environment,
+            },
+            &job,
+        )?;
         *run.0.job.lock().unwrap() = Some(job.clone());
         if run.stopping() {
             job.terminate();
@@ -796,8 +795,6 @@ impl RunManager {
         let (tx, rx) = mpsc::channel::<Msg>();
         let policy = run.0.child_processes;
         let script_exited = Arc::new(AtomicBool::new(false));
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
         let stdout_handle = stdout.as_raw_handle() as usize;
         let stderr_handle = stderr.as_raw_handle() as usize;
         for (stream, handle, is_err) in [
@@ -849,7 +846,7 @@ impl RunManager {
             let tx = tx.clone();
             let job = job.clone();
             std::thread::spawn(move || {
-                let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+                let code = process.wait();
                 match policy {
                     ChildProcesses::Wait => job.wait_empty(),
                     ChildProcesses::Terminate => {

@@ -80,9 +80,15 @@ impl Job {
 
     /// Puts a freshly spawned process (and so its future children) into the job.
     pub fn assign(&self, child: &Child) -> Result<()> {
-        // SAFETY: the child handle is valid while `child` lives.
+        self.assign_handle(HANDLE(child.as_raw_handle()))
+    }
+
+    /// Puts the process behind `process` into the job; the handle must stay valid for
+    /// the call.
+    pub fn assign_handle(&self, process: HANDLE) -> Result<()> {
+        // SAFETY: the caller passes a valid process handle.
         unsafe {
-            AssignProcessToJobObject(self.job, HANDLE(child.as_raw_handle()))
+            AssignProcessToJobObject(self.job, process)
                 .context("cannot assign the process to the job")
         }
     }

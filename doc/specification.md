@@ -265,6 +265,12 @@ future separate record of the skipped part.
 - Every run is placed in a **Windows Job Object**
   (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so **Stop** ends the whole process tree
   (e.g. `dotnet build` with its children, or the application being run).
+  The shell is created suspended, assigned to the job, and then resumed, so it
+  cannot start a process before it belongs to the job. It inherits only its
+  standard handles, and it is created with the desktop app policy
+  `PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE`: without it, the
+  Microsoft Store (MSIX-packaged) PowerShell 7 starts its children outside the
+  job, where neither Stop nor **Wait for all processes** sees them.
 - Each action chooses what happens when its PowerShell script exits. **Wait for
   all processes** keeps the run active while managed children live. **Terminate
   child processes** stops remaining managed children and ends the run. **Keep

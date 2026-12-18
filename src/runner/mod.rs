@@ -5,6 +5,7 @@ mod job;
 mod manager;
 mod output;
 pub mod shell;
+mod spawn;
 
 pub use job::Job;
 pub use manager::{OutputLine, Run, RunEvent, RunInfo, RunManager, RunRequest, StartOutcome};

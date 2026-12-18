@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use runbay::data::{
-    ActionDef, ActionKind, AppDef, ChildProcesses, Retention, RunStatus, Settings, Store,
+    ActionDef, ActionKind, AppDef, ChildProcesses, Retention, RunStatus, Settings, Shell, Store,
     WhenRunning,
 };
 use runbay::runner::{Run, RunManager, RunRequest, StartOutcome};
@@ -83,6 +83,87 @@ fn wait_for_file(path: &Path) -> String {
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!("{} was not written", path.display());
+}
+
+/// Script that starts `ping.exe` directly, plus a nested Windows PowerShell that starts
+/// another `ping.exe`, writes `<direct> <nested>` to `child.pid` and the grandchild to
+/// `grandchild.pid`, then exits so only the started processes keep the run active.
+const STARTS_CHILDREN: &str = r#"$dir = (Get-Location).Path
+$direct = Start-Process ping.exe -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden
+$inner = "`$p = Start-Process ping.exe -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden; Set-Content -Path (Join-Path '$dir' 'grandchild.pid') -Value `$p.Id; Start-Sleep 120"
+$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner))
+$info = New-Object System.Diagnostics.ProcessStartInfo
+$info.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$info.Arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$nested = [System.Diagnostics.Process]::Start($info)
+Set-Content -Path child.pid -Value "$($direct.Id) $($nested.Id)"
+Write-Output 'children started'"#;
+
+/// Runs [`STARTS_CHILDREN`] with `shell` and the `wait` policy, then checks that the run
+/// stays active for the started processes and that Stop ends all of them.
+fn assert_stop_ends_started_processes(shell: Shell) {
+    let f = Fixture::new();
+    let mut app = f.app("Started processes", &[("build", STARTS_CHILDREN)]);
+    app.shell = shell;
+    app.action_mut("build").unwrap().child_processes = ChildProcesses::Wait;
+    f.store().save_app(&app).unwrap();
+    let run = f.start(&app, "build");
+    let mut pids: Vec<u32> = wait_for_file(&f.work.join("child.pid"))
+        .split_whitespace()
+        .map(|pid| pid.parse().unwrap())
+        .collect();
+    pids.push(
+        wait_for_file(&f.work.join("grandchild.pid"))
+            .trim()
+            .parse()
+            .unwrap(),
+    );
+    let active = !run.wait(Duration::from_millis(1500));
+    run.stop();
+    let stopped = run.wait(Duration::from_secs(10));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut survivors: Vec<u32> = pids.clone();
+    while !survivors.is_empty() && Instant::now() < deadline {
+        survivors.retain(|&pid| process_alive(pid));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for pid in &survivors {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output();
+    }
+    assert!(active, "the wait policy must wait for started processes");
+    assert!(stopped, "the run did not stop");
+    assert_eq!(run.info().status, RunStatus::Stopped);
+    assert!(
+        survivors.is_empty(),
+        "processes {survivors:?} of {pids:?} survived Stop ({shell:?})"
+    );
+}
+
+#[test]
+fn stop_ends_processes_started_by_windows_powershell() {
+    assert_stop_ends_started_processes(Shell::Powershell);
+}
+
+/// Regression: the Microsoft Store (MSIX-packaged) PowerShell started its children
+/// outside the run's job, so Stop and the `wait` policy missed them.
+#[test]
+fn stop_ends_processes_started_by_store_powershell() {
+    let store = runbay::runner::shell::resolve(Shell::Pwsh)
+        .ok()
+        .filter(|path| {
+            path.to_string_lossy()
+                .to_ascii_lowercase()
+                .contains(r"\windowsapps\")
+        });
+    if store.is_none() {
+        eprintln!("skipped: pwsh.exe does not resolve to the Microsoft Store PowerShell");
+        return;
+    }
+    assert_stop_ends_started_processes(Shell::Pwsh);
 }
 
 #[test]
