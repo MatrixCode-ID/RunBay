@@ -12,6 +12,19 @@ if (-not $Executable) {
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $claude = (Get-Command claude -CommandType Application -ErrorAction Stop).Source
 
+# Claude Code identifies a project by its real location, behind any junction.
+function Get-RealPath([string] $Path) {
+    $parent = Split-Path -Parent $Path
+    if (-not $parent) { return $Path }
+    $item = Get-Item -Force -LiteralPath $Path
+    if ($item.LinkType -in 'Junction', 'SymbolicLink') {
+        $target = @($item.Target)[0]
+        if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $parent $target }
+        return Get-RealPath ([IO.Path]::GetFullPath($target))
+    }
+    return Join-Path (Get-RealPath $parent) (Split-Path -Leaf $Path)
+}
+
 $fixture = Join-Path $artifacts ('claude-mcp-smoke\' + [Guid]::NewGuid().ToString('N'))
 $data = Join-Path $fixture 'data'
 $project = Join-Path $fixture 'project'
@@ -42,10 +55,17 @@ try {
     Write-Host 'Registering the test server in the isolated Claude configuration...'
     & $claude mcp add --scope user --transport stdio $serverName -- $Executable --mcp --headless --data-dir $data
     if ($LASTEXITCODE -ne 0) { throw 'Claude Code could not register the isolated server.' }
-    $registered = Get-Content -Raw -LiteralPath (Join-Path $clientSettings '.claude.json') | ConvertFrom-Json
+    $configuration = Join-Path $clientSettings '.claude.json'
+    $registered = Get-Content -Raw -LiteralPath $configuration | ConvertFrom-Json
     if ($registered.mcpServers.$serverName.command -ne $Executable) {
         throw 'The server registration was not found in the isolated Claude configuration.'
     }
+    # Claude Code checks servers only in trusted folders. Trust just the empty project of
+    # this fixture, and only in its isolated configuration, never in the user's own.
+    Write-Host "Trusting the test project in the isolated Claude configuration: $project"
+    $trusted = [pscustomobject]@{ ((Get-RealPath $project) -replace '\\', '/') = @{ hasTrustDialogAccepted = $true } }
+    $registered | Add-Member -NotePropertyName projects -NotePropertyValue $trusted -Force
+    [IO.File]::WriteAllText($configuration, ($registered | ConvertTo-Json -Depth 32))
     Write-Host "Starting isolated RunBay: $Executable"
     Write-Host "Fixture: $fixture"
     $arguments = @('--headless', '--data-dir', ('"{0}"' -f $data))

@@ -175,7 +175,8 @@ Use `git push` or `git push private work-bench` for development. Publish only
   catalogs, and exercises calls after a reconnect. With Claude Code installed,
   run `scripts\mcp-smoke.cmd <path-to-built-RunBay.exe>` through RunBay for a
   local Claude health check. The smoke check uses a private project, a separate
-  Claude configuration directory, and an explicit `--data-dir` fixture.
+  Claude configuration directory, and an explicit `--data-dir` fixture. It trusts
+  that project only in the separate configuration.
 - Development options: `--data-dir <path>` uses another data folder (with its own
   pipe and fixed profile, bypassing the normal Registry configuration), `--headless` serves the pipe
   without a window (tests), `--no-activate` opens windows without taking the focus and

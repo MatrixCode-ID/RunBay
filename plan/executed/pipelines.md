@@ -273,12 +273,14 @@ Phase 3:
 | 2 | Claude MCP smoke | `20261222-093001-claude-mcp-check-phase-2-32b9` | Not verified, same reason |
 | 3 | fmt, clippy, all tests (109 unit, 26 in `tests/mcp.rs`, 33 in `tests/runner.rs`) | `20261222-094332-pipelines-phase-3-check-938b` | Passed |
 | 3 | Claude MCP smoke | `20261222-094920-claude-mcp-check-phase-3-8ffa` | Not verified, same reason |
+| 3 | Claude MCP smoke after its fix, same executable | `20261222-100454-claude-mcp-check-2-466b` | Passed |
 
-The Claude MCP smoke stops before Claude Code contacts RunBay: Claude Code 2.1.353
-reports `Not checked (folder not trusted; run claude here)` for the new project folder
-the smoke creates. Trust is a user decision, so it was not set by the agent. The lifecycle
-Claude Code uses (no `initialize`) and the one Codex uses are both covered by
-`tests/mcp.rs`, which passed.
+The first three smoke runs stopped before Claude Code contacted RunBay: Claude Code
+2.1.353 reported `Not checked (folder not trusted; run claude here)` for the new project
+folder the smoke creates. With the user's approval the smoke now trusts that empty folder,
+only in its own isolated Claude configuration. Claude Code then connected to the Phase 3
+executable. The lifecycles of Claude Code (no `initialize`) and Codex are also covered by
+`tests/mcp.rs`, which passed; the Codex application itself was not started.
 
 The GUI was checked offscreen only; the pictures are in
 `../.artefacts/RunBay/gui/pipelines/`. The checklist in §7 is open for the user.
