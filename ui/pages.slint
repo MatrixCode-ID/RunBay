@@ -1732,7 +1732,7 @@ export component SettingsPage inherits Rectangle {
                                     }
                                     SettingsRow {
                                         label: "Start minimized";
-                                        hint: "Stays in the system tray when Windows or an agent starts RunBay.";
+                                        hint: "Stays in the system tray when RunBay starts. Click the tray icon to open it.";
                                         ToggleSwitch {
                                             focused(y, height) => { root.reveal-control(y, height); }
                                             accessible-label: "Start minimized";

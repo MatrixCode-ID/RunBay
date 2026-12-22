@@ -556,7 +556,7 @@ pub struct Settings {
     pub renderer: Renderer,
     /// Load with Windows.
     pub autostart: bool,
-    /// Stay in the tray when Windows or an agent starts RunBay.
+    /// Stay in the tray when RunBay starts.
     pub start_minimized: bool,
     /// Floating icon size.
     pub icon_size: IconSize,
@@ -628,7 +628,7 @@ pub struct GlobalSettings {
     pub renderer: Renderer,
     /// Load with Windows.
     pub autostart: bool,
-    /// Stay in the tray when Windows or an agent starts RunBay.
+    /// Stay in the tray when RunBay starts.
     pub start_minimized: bool,
     /// Floating icon size.
     pub icon_size: IconSize,

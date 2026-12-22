@@ -12,6 +12,7 @@ fn main() {
     let mut options = ui::Options {
         data_dir: Store::default_root(),
         autostart: false,
+        restarted: false,
         headless: false,
         custom_data_dir: false,
         renderer: None,
@@ -70,6 +71,7 @@ fn main() {
         return;
     }
     options.custom_data_dir = custom_data_dir;
+    options.restarted = updated;
     let runtime = if custom_data_dir {
         Ok(options.data_dir.clone())
     } else {

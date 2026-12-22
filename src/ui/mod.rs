@@ -48,6 +48,8 @@ pub struct Options {
     pub data_dir: PathBuf,
     /// Started by Windows or an agent (`--autostart`), not by the user.
     pub autostart: bool,
+    /// Restarted by RunBay itself (`--updated`), for an update or another rendering mode.
+    pub restarted: bool,
     /// Development option for tests: serve the pipe without a window.
     pub headless: bool,
     /// `data_dir` was given with `--data-dir` (kept when restarting after an update).
@@ -178,8 +180,8 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         let start_minimized = controller.settings().read().unwrap().start_minimized;
         let has_tray = controller.tray.borrow().is_some();
         if starts_in_tray(
-            options.autostart,
             start_minimized,
+            options.restarted,
             has_tray,
             choice.fallback,
         ) {
@@ -212,15 +214,16 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     Ok(())
 }
 
-/// Whether RunBay starts without a window. A start by the user always shows one, and so
-/// does a start that has something to explain or no tray icon to open RunBay from.
+/// Whether RunBay starts without a window. A restart from within RunBay returns to the
+/// window, and so does a start that has something to explain or no tray icon to open
+/// RunBay from.
 fn starts_in_tray(
-    autostart: bool,
     start_minimized: bool,
+    restarted: bool,
     has_tray: bool,
     renderer_fallback: bool,
 ) -> bool {
-    autostart && start_minimized && has_tray && !renderer_fallback
+    start_minimized && !restarted && has_tray && !renderer_fallback
 }
 
 fn handle_connection(host: &Arc<Host>, pipe: crate::ipc::pipe::PipeFile) {
@@ -1328,17 +1331,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_automatic_start_with_a_tray_icon_stays_without_a_window() {
-        assert!(starts_in_tray(true, true, true, false));
+    fn start_minimized_needs_a_tray_icon_and_no_reason_to_show_the_window() {
+        assert!(starts_in_tray(true, false, true, false));
         assert!(
-            !starts_in_tray(false, true, true, false),
-            "started by the user"
-        );
-        assert!(
-            !starts_in_tray(true, false, true, false),
+            !starts_in_tray(false, false, true, false),
             "the setting is off"
         );
-        assert!(!starts_in_tray(true, true, false, false), "no tray icon");
-        assert!(!starts_in_tray(true, true, true, true), "a message to show");
+        assert!(
+            !starts_in_tray(true, true, true, false),
+            "restarted by RunBay"
+        );
+        assert!(!starts_in_tray(true, false, false, false), "no tray icon");
+        assert!(
+            !starts_in_tray(true, false, true, true),
+            "a message to show"
+        );
     }
 }

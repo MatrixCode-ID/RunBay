@@ -936,11 +936,12 @@ Unregister-only is available for a missing folder.
 with the `--autostart` argument; turning it off removes the value. With
 `--autostart`, RunBay opens the last mode and position.
 
-**Start minimized** keeps every window closed when RunBay starts with `--autostart`,
-which Windows and the MCP bridge (§15.1) use; only the tray icon appears, and it opens
-the last mode and position. Starting RunBay yourself always opens the window. So does a
-start that cannot open its profile, that fell back to Software rendering, or that has no
-tray icon. MCP `update_settings` accepts `start_minimized`.
+**Start minimized** keeps every window closed when RunBay starts, whether Windows, the
+MCP bridge (§15.1), or the user starts it (user decision 2026-12-23); only the tray icon
+appears, and it opens the last mode and position. Starting RunBay again while it is
+running also opens them (§10). The window still opens when RunBay restarts itself for an
+update or another rendering mode, cannot open its profile, fell back to Software
+rendering, or has no tray icon. MCP `update_settings` accepts `start_minimized`.
 
 ## 9. System tray
 
