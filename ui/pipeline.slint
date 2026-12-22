@@ -1,0 +1,203 @@
+// Pipeline controls: the stage list of the app editor.
+
+import { Theme, Icons } from "theme.slint";
+import { FocusRing, SymbolButton, TooltipContent } from "components.slint";
+import { StageRow } from "types.slint";
+
+// Steps and parallel groups in run order. The icon of an entry is its drag handle; dropping
+// on a group header moves a step into the group. Alt+Up and Alt+Down do the same by keyboard.
+export component StageList inherits Rectangle {
+    in property <[StageRow]> rows;
+    in property <string> selected-key;
+    callback selected(string);
+    callback removed(string);
+    callback moved(string, string, string);
+    callback nudged(string, int);
+    private property <length> row-height: 44px;
+    private property <string> drag-source;
+    // Row below the pointer while dragging; `rows.length` is the space below the last row.
+    private property <int> drop-index: -1;
+    private property <string> drop-zone;
+    // Keyboard selection moves the focus with it; a click does not.
+    private property <bool> keyboard;
+
+    function drag-to(y: length) {
+        drop-index = clamp(floor(y / row-height), 0, rows.length);
+        let local = y - drop-index * row-height;
+        drop-zone = drop-index == rows.length ? "after"
+            : rows[drop-index].group && local >= 11px && local <= 33px ? "into"
+            : local < row-height / 2 ? "before" : "after";
+    }
+    function drop() {
+        let source = drag-source;
+        drag-source = "";
+        if source != "" && drop-index >= 0 {
+            root.moved(source, drop-index < rows.length ? rows[drop-index].key : "", drop-zone);
+        }
+        drop-index = -1;
+    }
+
+    height: rows.length * row-height + 14px;
+    border-radius: Theme.corner-small;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    background: Theme.surface-container-low;
+
+    for row[index] in rows: Rectangle {
+        private property <bool> is-selected: root.selected-key == row.key;
+        private property <bool> is-target: root.drag-source != "" && root.drop-index == index;
+        x: 2px;
+        y: 2px + index * root.row-height;
+        width: root.width - 4px;
+        height: root.row-height;
+        border-radius: 10px;
+        background: is-selected || (is-target && root.drop-zone == "into") ? Theme.secondary-container
+            : row-touch.has-hover || keys.has-focus ? Theme.surface-container-high : transparent;
+        opacity: root.drag-source == row.key ? 0.5 : 1;
+        accessible-role: list-item;
+        accessible-label: row.name + ", " + row.detail + (row.warning == "" ? "" : ", " + row.warning);
+        accessible-item-selected: is-selected;
+        accessible-action-default => { root.selected(row.key); }
+        changed is-selected => {
+            if self.is-selected && root.keyboard { keys.focus(); }
+        }
+
+        if row.nested: Rectangle {
+            x: 19px;
+            y: 0px;
+            width: 2px;
+            height: parent.height;
+            background: Theme.outline-variant;
+        }
+        HorizontalLayout {
+            padding-left: row.nested ? 32px : 10px;
+            padding-right: 6px;
+            spacing: 10px;
+            Rectangle {
+                width: 20px;
+                Image {
+                    source: row.group ? Icons.call-split : row.script ? Icons.code : Icons.play;
+                    colorize: Theme.on-surface-variant;
+                    width: 20px;
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: row.name;
+                    color: Theme.on-surface;
+                    font-size: Theme.label-large;
+                    overflow: elide;
+                }
+                Text {
+                    text: row.detail;
+                    color: Theme.on-surface-variant;
+                    font-size: Theme.body-small;
+                    overflow: elide;
+                }
+            }
+            if row.warning != "": Rectangle {
+                width: 20px;
+                Image {
+                    source: Icons.failed;
+                    colorize: Theme.error;
+                    width: 18px;
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                }
+                Tooltip { TooltipContent { text: row.warning; } }
+            }
+            // The row's own click area is below; this one keeps its space.
+            Rectangle { width: 28px; }
+        }
+        row-touch := TouchArea {
+            mouse-cursor: pointer;
+            // The warning keeps its tooltip and the delete button its clicks.
+            width: parent.width - (row.warning == "" ? 40px : 70px);
+            x: 0px;
+            clicked => { root.keyboard = false; keys.focus(); root.selected(row.key); }
+        }
+        SymbolButton {
+            x: parent.width - 34px;
+            y: (parent.height - self.height) / 2;
+            size: 28px;
+            icon-size: 18px;
+            icon: Icons.delete;
+            tooltip: row.group ? "Delete the group and its steps" : "Delete step";
+            clicked => { root.removed(row.key); }
+        }
+        TouchArea {
+            x: row.nested ? 26px : 4px;
+            width: 32px;
+            height: parent.height;
+            mouse-cursor: self.pressed ? grabbing : grab;
+            private property <length> origin;
+            clicked => { root.keyboard = false; keys.focus(); root.selected(row.key); }
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    self.origin = self.mouse-y;
+                }
+                if event.kind == PointerEventKind.cancel { root.drag-source = ""; root.drop-index = -1; }
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.drop(); }
+            }
+            moved => {
+                if self.pressed && (root.drag-source != "" || abs(self.mouse-y - self.origin) >= 6px) {
+                    root.drag-source = row.key;
+                    root.drag-to(index * root.row-height + self.mouse-y);
+                }
+            }
+        }
+        if is-target && root.drop-zone != "into": Rectangle {
+            x: row.nested || (row.group && root.drop-zone == "after") ? 28px : 0px;
+            y: root.drop-zone == "before" ? 0px : parent.height - 2px;
+            width: parent.width - self.x;
+            height: 2px;
+            background: Theme.primary;
+        }
+        FocusRing {
+            width: parent.width + 2 * self.offset;
+            height: parent.height + 2 * self.offset;
+            active: keys.has-focus && root.keyboard;
+            radius: 10px;
+            offset: -3px;
+        }
+        keys := FocusScope {
+            focus-on-click: false;
+            key-pressed(event) => {
+                root.keyboard = true;
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    let delta = event.text == Key.UpArrow ? -1 : 1;
+                    if event.modifiers.alt { root.nudged(row.key, delta); }
+                    else if index + delta >= 0 && index + delta < root.rows.length {
+                        root.selected(root.rows[index + delta].key);
+                    }
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.selected(row.key);
+                    return accept;
+                }
+                if event.text == Key.Delete {
+                    root.removed(row.key);
+                    return accept;
+                }
+                if event.text == Key.Escape && root.drag-source != "" {
+                    root.drag-source = "";
+                    root.drop-index = -1;
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+    if root.drag-source != "" && root.drop-index == root.rows.length: Rectangle {
+        x: 2px;
+        y: 2px + root.rows.length * root.row-height;
+        width: root.width - 4px;
+        height: 2px;
+        background: Theme.primary;
+    }
+}

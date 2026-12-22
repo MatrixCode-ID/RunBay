@@ -784,6 +784,7 @@ fn settings_defaults_and_profile_startup_render_in_both_themes_offscreen() {
     settings.set_retention_run(0);
     settings.set_retention_build_run(2);
     settings.set_retention_custom(1);
+    settings.set_retention_pipeline(1);
     settings.set_count_build("50".into());
     settings.set_count_custom("25".into());
     settings.set_single_use_history("50".into());

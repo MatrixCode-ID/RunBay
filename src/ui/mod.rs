@@ -997,37 +997,44 @@ impl Controller {
             .clone()
     }
 
+    /// Why an action of `app` cannot be started, or `None` when it can. Only a pipeline
+    /// explains its reason; for other kinds a script is missing and the text is empty.
+    fn unavailable(&self, app: &AppDef, action: &crate::data::ActionDef) -> Option<String> {
+        let ready = match action.kind {
+            ActionKind::Pipeline => {
+                let state = self.state.borrow();
+                return crate::data::pipeline::unavailable(app, action, |id| {
+                    state.apps.iter().find_map(|loaded| match loaded {
+                        LoadedApp::Ok(other) if other.id == id => Some(other),
+                        _ => None,
+                    })
+                });
+            }
+            ActionKind::BuildRun => [ActionKind::Build, ActionKind::Run]
+                .iter()
+                .all(|kind| app.action_of(*kind).is_some_and(|a| a.script.is_some())),
+            _ => action.script.is_some(),
+        };
+        (!ready).then(String::new)
+    }
+
     fn app_row(&self, app: &AppDef, history: &[RunRecord], displayed: Option<&str>) -> AppRow {
         let active = self.manager().active_for_app(&app.id);
         let active_infos: Vec<_> = active.iter().map(Run::info).collect();
         let button = |action: &crate::data::ActionDef| -> ActionButton {
-            let own = |r: &&crate::runner::RunInfo| r.is_action(&app.id, &action.id);
-            let running = active_infos.iter().find(own);
-            let enabled = match action.kind {
-                ActionKind::BuildRun => [ActionKind::Build, ActionKind::Run]
-                    .iter()
-                    .all(|k| app.action_of(*k).is_some_and(|a| a.script.is_some())),
-                _ => action.script.is_some(),
-            };
+            let mut button = convert::button_state(&app.id, action, &active_infos);
+            let unavailable = self.unavailable(app, action);
+            button.enabled = unavailable.is_none();
+            if button.note.is_empty() {
+                button.note = unavailable.unwrap_or_default().into();
+            }
             let image = self
                 .store()
                 .action_icon_path(app, &action.id)
                 .and_then(|path| self.cached_profile_image(path));
-            ActionButton {
-                id: action.id.clone().into(),
-                name: action.name.clone().into(),
-                description: action.description.as_deref().unwrap_or_default().into(),
-                kind: format!("{:?}", action.kind).to_lowercase().into(),
-                icon_name: action.icon_name().into(),
-                has_image: image.is_some(),
-                image: image.unwrap_or_default(),
-                enabled,
-                status: if running.is_some() { "running" } else { "" }.into(),
-                busy: active_infos.iter().filter(own).any(|r| r.is_busy()),
-                agent: running.is_some_and(|r| r.agent.is_some()),
-                bar_offset: 0,
-                single_use: action.single_use,
-            }
+            button.has_image = image.is_some();
+            button.image = image.unwrap_or_default();
+            button
         };
         let buttons: HashMap<_, _> = app
             .actions

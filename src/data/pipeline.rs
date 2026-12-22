@@ -117,6 +117,14 @@ impl ActionDef {
         self.stages.iter().flat_map(|stage| stage.steps())
     }
 
+    /// Whether this pipeline, compared with its `old` definition, lost an inline script. A
+    /// running pipeline may still need that script.
+    pub fn lost_inline_step(&self, old: &ActionDef) -> bool {
+        old.pipeline_steps().any(|step| {
+            step.script.is_some() && self.step(&step.id).is_none_or(|new| new.script.is_none())
+        })
+    }
+
     /// Finds a pipeline step by id.
     pub fn step(&self, id: &str) -> Option<&Step> {
         self.pipeline_steps().find(|step| step.id == id)
@@ -253,6 +261,53 @@ pub fn resolve_step<'a>(
             Err(format!("{label} has no script"))
         }
         _ => Ok(Some((app, action))),
+    }
+}
+
+/// Why a saved pipeline cannot start: it has no steps, or a step has a broken reference.
+/// `None` when it can start.
+pub fn unavailable<'a>(
+    owner: &'a AppDef,
+    action: &ActionDef,
+    find: impl Fn(&str) -> Option<&'a AppDef>,
+) -> Option<String> {
+    if action.stages.is_empty() {
+        return Some("It has no steps.".into());
+    }
+    action.pipeline_steps().find_map(|step| {
+        resolve_step(owner, step, &find)
+            .err()
+            .map(|error| format!("Step \"{}\": {error}.", step.label()))
+    })
+}
+
+impl AppDef {
+    /// Names of this app's pipelines that stop working when the actions in `removed` (ids)
+    /// are removed. Pipelines that are removed too are left out.
+    pub fn dependent_pipelines(&self, removed: &[&str]) -> Vec<&str> {
+        let needs = |id: &str| {
+            let is = |id: &str| removed.contains(&id);
+            let build_run = || {
+                [ActionKind::Build, ActionKind::Run]
+                    .iter()
+                    .any(|kind| self.action_of(*kind).is_some_and(|a| is(&a.id)))
+            };
+            is(id)
+                || self
+                    .action(id)
+                    .is_some_and(|a| a.kind == ActionKind::BuildRun && build_run())
+        };
+        self.actions
+            .items
+            .iter()
+            .filter(|a| !removed.contains(&a.id.as_str()))
+            .filter(|a| {
+                a.pipeline_steps().any(|step| {
+                    step.app_id(&self.id) == self.id && step.action.as_deref().is_some_and(needs)
+                })
+            })
+            .map(|a| a.name.as_str())
+            .collect()
     }
 }
 

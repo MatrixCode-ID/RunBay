@@ -6,7 +6,9 @@ use slint::{ModelRc, VecModel};
 use std::collections::BTreeSet;
 
 use crate::ansi::Style;
-use crate::data::{ActionTree, EntryKey, RunRecord, Visibility, action_tree};
+use crate::data::{
+    ActionDef, ActionKind, ActionTree, EntryKey, RunRecord, RunStatus, Visibility, action_tree,
+};
 use crate::runner::RunInfo;
 use crate::{ActionButton, ActionTreeRow, OutputRow, RunRow, Span};
 
@@ -257,6 +259,71 @@ pub fn run_row(info: &RunInfo, displayed: Option<&str>, tab: bool) -> RunRow {
     }
 }
 
+/// The running steps of a pipeline, such as `2/5: Lint`; empty when no step is running.
+pub fn step_progress(info: &RunInfo) -> String {
+    let running = |step: &&crate::data::StepRecord| step.status == Some(RunStatus::Running);
+    let Some(first) = info.steps.iter().position(|step| running(&step)) else {
+        return String::new();
+    };
+    let names: Vec<_> = info
+        .steps
+        .iter()
+        .filter(running)
+        .map(|step| step.name.as_str())
+        .collect();
+    format!("{}/{}: {}", first + 1, info.steps.len(), names.join(", "))
+}
+
+/// The state of one action's button, for cards and the editor. `active` holds the runs of
+/// `app` and the pipelines with a step in it.
+pub fn button_state(app_id: &str, action: &ActionDef, active: &[RunInfo]) -> ActionButton {
+    let own: Vec<_> = active
+        .iter()
+        .filter(|info| info.is_action(app_id, &action.id))
+        .collect();
+    // Pipelines that run this action as a step right now.
+    let hosts: Vec<_> = active
+        .iter()
+        .filter(|info| {
+            info.steps.iter().any(|step| {
+                step.status == Some(RunStatus::Running)
+                    && step.app_id == app_id
+                    && step.action_id.as_deref() == Some(action.id.as_str())
+            })
+        })
+        .collect();
+    let mut notes: Vec<String> = own
+        .iter()
+        .map(|info| step_progress(info))
+        .filter(|progress| !progress.is_empty())
+        .collect();
+    notes.extend(hosts.iter().map(|info| {
+        format!(
+            "Running in the pipeline {} of {}",
+            info.action_name, info.app_name
+        )
+    }));
+    let steady = action.kind == ActionKind::Run || action.persistent;
+    ActionButton {
+        id: action.id.clone().into(),
+        name: action.name.clone().into(),
+        description: action.description.as_deref().unwrap_or_default().into(),
+        note: notes.join("\n").into(),
+        kind: format!("{:?}", action.kind).to_lowercase().into(),
+        icon_name: action.icon_name().into(),
+        status: if own.is_empty() && hosts.is_empty() {
+            ""
+        } else {
+            "running"
+        }
+        .into(),
+        busy: own.iter().any(|info| info.is_busy()) || (!hosts.is_empty() && !steady),
+        agent: own.iter().chain(&hosts).any(|info| info.agent.is_some()),
+        single_use: action.single_use,
+        ..ActionButton::default()
+    }
+}
+
 /// A run row for a history record.
 pub fn record_row(record: &RunRecord, action_name: &str, displayed: Option<&str>) -> RunRow {
     RunRow {
@@ -296,6 +363,66 @@ pub(super) fn load_image(path: &std::path::Path) -> Option<slint::Image> {
 mod tests {
     use super::*;
     use slint::Model;
+
+    #[test]
+    fn buttons_show_the_pipelines_that_use_their_action() {
+        use crate::data::{Settings, Source, StepRecord};
+        let settings = Settings::default();
+        let step = |id: &str, app: &str, status| StepRecord {
+            id: id.into(),
+            name: id.to_uppercase(),
+            app_id: app.into(),
+            action_id: Some("build".into()),
+            status,
+            ..StepRecord::default()
+        };
+        let mut info = RunInfo {
+            app_id: "owner".into(),
+            app_name: "Owner".into(),
+            action_id: "release".into(),
+            action_name: "Release".into(),
+            kind: ActionKind::Pipeline,
+            phase: ActionKind::Pipeline,
+            persistent: false,
+            single_use: false,
+            run_id: "run".into(),
+            status: RunStatus::Running,
+            source: Source::Mcp,
+            agent: Some("Agent".into()),
+            start: Local::now().fixed_offset(),
+            end: None,
+            exit_code: None,
+            log_path: None,
+            steps: Default::default(),
+        };
+        let mut pipeline = ActionDef::new(ActionKind::Pipeline, &settings);
+        pipeline.id = "release".into();
+        let build = ActionDef::new(ActionKind::Build, &settings);
+        assert_eq!(button_state("owner", &pipeline, &[]).status, "");
+
+        let running = Some(RunStatus::Running);
+        info.steps = std::sync::Arc::new(vec![
+            step("one", "owner", Some(RunStatus::Success)),
+            step("two", "other", running),
+            step("three", "third", running),
+            step("four", "owner", None),
+        ]);
+        let active = [info];
+        let button = button_state("owner", &pipeline, &active);
+        assert_eq!(button.status, "running");
+        assert_eq!(button.note, "2/4: TWO, THREE");
+        assert!(button.busy && button.agent);
+        // Only the actions of the running steps show it, on their own card.
+        assert_eq!(button_state("owner", &build, &active).status, "");
+        let button = button_state("other", &build, &active);
+        assert_eq!(button.status, "running");
+        assert_eq!(button.note, "Running in the pipeline Release of Owner");
+        assert!(button.busy && button.agent);
+        let mut run = ActionDef::new(ActionKind::Run, &settings);
+        assert_eq!(button_state("other", &run, &active).status, "");
+        run.id = "build".into();
+        assert!(!button_state("other", &run, &active).busy);
+    }
 
     #[test]
     fn output_keeps_both_palettes_and_preserves_explicit_colors() {

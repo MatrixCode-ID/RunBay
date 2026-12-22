@@ -30,7 +30,7 @@ and stores the output of every run.
 | PowerShell | `pwsh.exe` (7) by default; falls back to `powershell.exe` (5.1) when not found. Can be forced per app |
 | Build+Run | Run is **cancelled** when the build ends with exit code ≠ 0 |
 | Action while the app is still running | Set **per action** in the GUI: Ask / Reject / Stop and restart / Parallel. Default for a new action: **Ask** |
-| History retention | Set **per action**: Off / Last N runs / Forever. Defaults: Build = 50, Build+Run = 50, Run = 5, Custom = 50 |
+| History retention | Set **per action**: Off / Last N runs / Forever. Defaults: Build = 50, Build+Run = 50, Run = 5, Custom = 50, Pipeline = 50 |
 | System tray | Yes |
 | Exiting while actions are running | **Ask**: stop all and exit, or cancel |
 | Theme | Follows Windows; can be forced to Light/Dark |
@@ -185,7 +185,8 @@ parent links. Invalid app definitions appear as error cards.
 - New apps start with `build`, `run`, and `buildRun`. Each standard role is
   optional, with at most one of each plus any number of custom actions; an app
   may have no actions. Any action can be removed in the editor or through MCP.
-  The editor's Add action menu offers missing standard roles plus Custom action;
+  The editor's Add action menu offers missing standard roles plus Custom action and
+  Pipeline;
   restored roles use their default names/icons and current default rules and
   retention, with no script. Existing standard roles are not offered again.
 - The `buildRun` action has no script of its own: it runs `build`, then `run`
@@ -245,7 +246,8 @@ an optional `failFast` (default false):
 - A pipeline has at most 64 steps, and a group at most 16. Groups and pipelines do not
   nest, and a step cannot reference a single-use action.
 - A reference may point to an app or action that no longer exists: the definition still
-  loads, but the pipeline does not start.
+  loads, but the pipeline does not start. Removing an app or action is therefore never
+  blocked by a pipeline that references it.
 
 ### 4.2 `history/index.jsonl`
 
@@ -476,6 +478,10 @@ application running does not schedule spinner redraws.
 - The output has the marker `── <name> ──` before a step and `── parallel: <names> ──`
   before a group. Lines of steps in a group arrive live with the prefix `[<name>] `.
   Skipped and timed-out steps write a marker line.
+- A saved pipeline is disabled while it has no steps or a step cannot be resolved.
+- Its definition may change while it runs, as for other actions: a step uses the script
+  that is saved when the step starts. An inline script of a running pipeline cannot be
+  removed.
 - A running pipeline shows the spinner. It counts as an active run of the owner app and
   of every app its steps use, for its whole duration, so Stop on any of their cards stops
   it.
@@ -559,6 +565,11 @@ restored only after its native frame has been initialized.
   name tooltips (32 px square in Full, Compact, and Icon). Direct and overflow
   action controls include any description as wrapped plain text. More is a 32 px
   circular icon button; it never stretches to fill the card header.
+- A pipeline button works like any other action button. Its tooltip adds the running steps
+  (`2/5: Test`), or why the pipeline cannot run while the button is disabled. While a
+  step runs, the button of the action it references shows the running state on its own
+  card, also in another app, and its tooltip names the pipeline and its app. The last
+  run and history of that action do not change. This applies in Full, Compact, and Icon.
 - The action bar shows visible root actions in sibling order and root
   separators as 1 px vertical rules in 8 px slots. More opens the scrollable
   action tree with overflow root actions followed by folders. It is available
@@ -606,7 +617,8 @@ The theme button cycles System → Light → Dark → System, sharing the saved
 application preference with Full. The minimum width accommodates all header
 controls even with a connected-agent indicator.
 
-- The app list uses the same icon bar, More tree, and hidden-run chip as Full.
+- The app list uses the same icon bar, More tree, pipeline states, and hidden-run chip as
+  Full.
 - A Stop icon appears directly in each app row while it has active actions,
   stopping all active runs of that app without opening its output popup.
 - Action and Stop targets are 32 px square, shared with the Icon popup.
@@ -634,7 +646,8 @@ controls even with a connected-agent indicator.
   snackbars are a separate small frameless window next to the icon; the icon
   and that window do not appear in the taskbar.
 - The aggregated badge is shown in a corner of the icon.
-- Action and Stop targets in the popup are 32 px square, matching Compact.
+- Action and Stop targets in the popup are 32 px square, matching Compact. Pipeline
+  buttons behave as in Full.
 - The message icon opens the same selectable output popup as Compact (§5.3).
 - Right-click: switch mode, always on top, icon size, Copy MCP setup instructions
   (§15.1), exit.
@@ -655,7 +668,25 @@ App editor dialog (from Full; Compact/Icon open Full for this):
   Default for action choice, plus **Image…** / **Remove image** for a custom
   png/ico/svg that replaces the symbol), script, working directory/env override, `whenRunning`,
   retention, child process policy, and the persistent indicator for Custom
-  actions. Add action offers missing standard roles plus Custom action.
+  actions. Add action offers missing standard roles plus Custom action and Pipeline.
+- A pipeline shows its **Steps** in place of the script, and has no working directory or
+  child process policy. Its environment applies to every step.
+  - *+ Action* adds a step for an action, *+ Script* one with an inline script, and
+    *+ Parallel group* a group with one step. New entries follow the selected one, or join
+    the selected group.
+  - A row shows the step's name, target, and options. A step that cannot run has an error
+    icon that explains why. Steps of a group are indented below its header.
+  - Drag the icon of a row to reorder it. Dropping a step on a group header, or beside a
+    step of a group, moves it into the group; dropping it elsewhere moves it out. A
+    group moves with its steps and disappears with its last one. Up and Down select,
+    Alt+Up and Alt+Down move the entry through and out of groups, and Delete removes it.
+  - The selected step has a name, app and action dropdowns or a script field, *Continue
+    when this step fails*, *Run even after an earlier failure*, a time limit, a working
+    directory, and environment overrides. A selected group has *Stop the other steps when
+    one fails*. A missing app or action stays selected as *(missing)* until it is changed.
+  - New steps get their id from their name, or their action, when the app is saved.
+- Deleting an action or folder that pipelines of the same app use asks for confirmation
+  and names those pipelines.
 - The action editor uses the same tree as More. Add group folder nests inside
   the selected folder; Add separator inserts after the selected entry. Use the
   folder's name field to rename it and its descendants. The field filters
@@ -674,7 +705,7 @@ App editor dialog (from Full; Compact/Icon open Full for this):
   a folder, and Space toggles visibility in the editor.
 - The tree marks single-use actions with the `auto_delete` symbol. Turn off
   **Delete after its run** during the run to keep the action as a normal hidden
-  Custom action. The image picker is disabled for single-use actions.
+  Custom action or pipeline. The image picker is disabled for single-use actions.
 - A simple script editor (monospace, no highlighting) with an **Open in external
   editor** button (Windows `.ps1` association). Scripts are saved to
   `actions/<action-id>.ps1`. *Open in external editor* writes the current script
@@ -731,8 +762,8 @@ Groups by category:
 - In **Action defaults**, a tonal terminal icon marks the heading. Three rounded,
   outlined panels hold Running, History retention, and Single-use runs kept
   per app. Running and single-use retention place their controls on the trailing
-  side at regular widths. History retention lists Build, Run, Build + Run, and
-  Custom beneath a tonal heading. The segmented controls align in one column
+  side at regular widths. History retention lists Build, Run, Build + Run,
+  Custom, and Pipeline beneath a tonal heading. The segmented controls align in one column
   and Last N reveals the count and its unit below its control. At narrow
   widths controls stack below their row labels. Existing settings JSON uses
   the same fields and values.
@@ -763,7 +794,8 @@ scrolling and an editing context menu.
 The app editor uses three bordered panels for App, Actions, and the selected
 entry. Below 900 px, App, Actions, and Details use a panel selector. The
 desktop action panel remains resizable. The selected action shows its name and
-icon above the Script, Environment, and Behavior sections. The script gutter
+icon above the Script, Environment, and Behavior sections; a pipeline shows Steps
+instead of Script (§7). The script gutter
 shows line numbers and follows vertical scrolling. The external editor and
 reload controls use the existing script operations. Behavior groups working
 directory, when-running, child processes, and retention. Save is filled and
@@ -1336,7 +1368,7 @@ Edit apps (confirmation in *Ask first*):
 | `delete_app` | Remove an app and its history; **always** confirmed in the GUI, even when *Unrestricted* |
 | `set_app_icon` | Copy an image file (png/ico/svg) as the app icon |
 | `set_action_icon` | Copy an image file (png/ico/svg) as an action's custom icon (`iconFile`); an empty or missing `path` removes it |
-| `set_action` | Create or update an action, including its Material Symbol `icon` (null resets to default), script, working directory, env, `whenRunning`, and retention. `kind` can restore a missing `build`, `run`, or `buildRun` role; without `kind`, reserved new ids `build` / `run` / `build-run` restore that role, while other new ids create custom actions. Existing kinds cannot change, and duplicate standard roles are rejected. |
+| `set_action` | Create or update an action, including its Material Symbol `icon` (null resets to default), script, working directory, env, `whenRunning`, and retention. `kind` can restore a missing `build`, `run`, or `buildRun` role; without `kind`, reserved new ids `build` / `run` / `build-run` restore that role, while other new ids create custom actions. `kind: "pipeline"` with `stages` (as in `run_pipeline`), a `name`, and an optional `env` creates a pipeline. Existing kinds cannot change, and duplicate standard roles are rejected. |
 | `delete_action` | Remove an action by `action_id`, a folder and its contents by `folder_path`, or a separator by `separator_path` and `index`. Active actions and any dependent Build + Run must stop first. |
 
 `list_apps` includes `path` and `visible` on runnable actions. `get_app`
@@ -1352,6 +1384,14 @@ description on updates. Empty or whitespace-only text and `null` clear it.
 
 For a runnable action, `set_action` also accepts `child_processes` and, for
 Custom actions, `persistent`. The MCP help topic `groups` shows examples.
+
+For a pipeline, `stages` in `set_action` replaces the whole list, including the inline
+scripts; without it the stages stay. `script`, `working_directory`, and
+`child_processes` are refused. Its confirmation shows every stage and script. `get_app`
+returns `stages` in the same form with the inline scripts, so they can be changed and sent
+back; `list_apps` returns them without the scripts. The confirmation of `delete_action`
+names the pipelines of the app that use the removed actions. `run_action` starts a saved
+pipeline.
 
 `set_action` rejects `singleUse`. Use the editor to keep a single-use action.
 `set_action_icon` rejects image changes for single-use actions.
@@ -1369,6 +1409,8 @@ Edit settings (confirmation in *Ask first*):
   **tertiary** color (runs started by a click use primary), with a small agent
   icon (Material Symbols `smart_toy`) in the corner of the button, and the button plays its
   press animation as if pressed.
+  A pipeline started by an agent also marks the button of the action its current step
+  uses, on that action's card.
 - **Agent chip**: app cards, output tabs, and Action History entries of agent
   runs show a chip **"by <agent name>"**.
 - **Action tree**: active action rows keep their running and agent markers, and

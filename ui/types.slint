@@ -24,6 +24,9 @@ export struct OutputRow {
 // An action button of an app.
 export struct ActionButton {
     description: string,
+    // Shown below the name and description: why a pipeline cannot run, its running step, or
+    // the pipeline that runs this action.
+    note: string,
     id: string,
     name: string,
     kind: string,
@@ -53,6 +56,20 @@ export struct ActionTreeRow {
     eye: string,
     count: int,
     top-level: bool,
+}
+
+// An entry in the stage list of a pipeline: a step or the header of a parallel group.
+export struct StageRow {
+    key: string,
+    group: bool,
+    // The step belongs to the group above it.
+    nested: bool,
+    // The step has an inline script instead of an action.
+    script: bool,
+    name: string,
+    detail: string,
+    // Why the step cannot run, otherwise "".
+    warning: string,
 }
 
 // A run listed below its app in the navigation, or in a tab strip.
@@ -123,6 +140,10 @@ export struct AppRow {
 }
 
 export global ActionTreeBridge {
+    public pure function tooltip(action: ActionButton) -> string {
+        return action.name + (action.description == "" ? "" : "\n" + action.description)
+            + (action.note == "" ? "" : "\n" + action.note);
+    }
     callback toggle(string, string);
     callback filter(string, string);
 }

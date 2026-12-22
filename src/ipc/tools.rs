@@ -15,7 +15,7 @@ use crate::data::profiles::{
 use crate::data::{
     ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey, History, IconSize,
     LoadedApp, ParallelGroup, Retention, RunRecord, RunStatus, Shell, Source, Stage, Step,
-    StepRecord, ThemePref, WhenRunning, action_tree, ids, pipeline,
+    StepRecord, Store, ThemePref, WhenRunning, action_tree, ids, pipeline,
 };
 use crate::runner::{Run, RunInfo, RunRequest, StartOutcome};
 
@@ -148,6 +148,57 @@ fn parse_stages(
         })
         .collect::<Result<_>>()?;
     Ok((stages, scripts))
+}
+
+/// The stages of a saved pipeline in the form the `stages` argument accepts. With `store`,
+/// inline steps carry their script, so the result can be sent back after a change.
+fn stages_json(app: &AppDef, action: &ActionDef, store: Option<&Store>) -> Value {
+    let step_json = |step: &Step| {
+        let mut value = json!({ "id": step.id });
+        let mut set = |name: &str, field: Value| {
+            if !field.is_null() {
+                value[name] = field;
+            }
+        };
+        set("name", json!(step.name));
+        set("app_id", json!(step.app));
+        set("action_id", json!(step.action));
+        if step.script.is_some()
+            && let Some(store) = store
+        {
+            let script = store.read_step_script(app, &action.id, &step.id);
+            set("script", json!(script));
+        }
+        set(
+            "continue_on_error",
+            json!(step.continue_on_error.then_some(true)),
+        );
+        set("always", json!(step.always.then_some(true)));
+        set("timeout_seconds", json!(step.timeout_seconds));
+        set("working_directory", json!(step.working_directory));
+        set("env", json!((!step.env.is_empty()).then_some(&step.env)));
+        value
+    };
+    action
+        .stages
+        .iter()
+        .map(|stage| match stage {
+            Stage::Step(step) => step_json(step),
+            Stage::Parallel(group) => json!({
+                "parallel": group.parallel.iter().map(step_json).collect::<Vec<_>>(),
+                "fail_fast": group.fail_fast,
+            }),
+        })
+        .collect()
+}
+
+/// An action for clients: its saved definition, with pipeline stages as in [`stages_json`].
+fn action_json(app: &AppDef, action: &ActionDef, store: &Store) -> Result<Value> {
+    let mut value = serde_json::to_value(action)?;
+    if action.kind == ActionKind::Pipeline {
+        value["stages"] = stages_json(app, action, Some(store));
+    }
+    Ok(value)
 }
 
 fn known_fields(value: &Value, fields: &[&str]) -> Result<()> {
@@ -308,6 +359,27 @@ fn describe_stages(host: &ToolHost<'_>, args: &Value) -> String {
     lines.join("\n")
 }
 
+/// Names of the app's pipelines that use what a `delete_action` call removes.
+fn removed_from_pipelines(host: &ToolHost<'_>, args: &Value) -> Vec<String> {
+    let key = match (opt_str(args, "action_id"), opt_str(args, "folder_path")) {
+        (Some(id), _) => EntryKey::Action(id.into()),
+        (None, Some(path)) if path != "/" => EntryKey::Folder(path.into()),
+        _ => return Vec::new(),
+    };
+    let LoadedApp::Ok(app) = host
+        .store
+        .load_app(opt_str(args, "app_id").unwrap_or_default())
+    else {
+        return Vec::new();
+    };
+    let removed = app.actions.clone().remove(&key);
+    let removed: Vec<&str> = removed.iter().map(|a| a.id.as_str()).collect();
+    app.dependent_pipelines(&removed)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The operation of a tool call in plain words, for the confirmation dialog.
 pub(super) fn describe(host: &ToolHost<'_>, tool: &str, args: &Value) -> String {
     let app = || {
@@ -380,8 +452,25 @@ pub(super) fn describe(host: &ToolHost<'_>, tool: &str, args: &Value) -> String 
         "delete_app" => format!("Remove {} and its whole history", app()),
         "set_app_icon" => format!("Change the icon of {}", app()),
         "set_action_icon" => format!("Change the icon of {} › {}", app(), action()),
+        "set_action" if args.get("stages").is_some() => format!(
+            "Change the pipeline {} › {} ({})\n\n{}",
+            app(),
+            action(),
+            fields(),
+            describe_stages(host, args)
+        ),
         "set_action" => format!("Change {} › {} ({})", app(), action(), fields()),
-        "delete_action" => format!("Remove {} › {}", app(), action()),
+        "delete_action" => {
+            let mut text = format!("Remove {} › {}", app(), action());
+            let pipelines = removed_from_pipelines(host, args);
+            if !pipelines.is_empty() {
+                text.push_str(&format!(
+                    "\n\nThese pipelines use it and stop working: {}",
+                    pipelines.join(", ")
+                ));
+            }
+            text
+        }
         "update_settings" => format!("Change settings ({})", fields()),
         other => other.to_string(),
     }
@@ -511,17 +600,23 @@ fn list_apps(host: &ToolHost<'_>) -> Result<Value> {
                 "group": app.group,
                 "order": app.order,
                 "last_status": last_status(host, &app.id),
-                "actions": app.actions.items.iter().map(|a| json!({
-                    "id": a.id,
-                    "name": a.name,
-                    "description": a.description,
-                    "kind": a.kind,
-                    "icon": a.icon,
-                    "has_script": a.script.is_some(),
-                    "path": a.position.path,
-                    "visible": a.position.visible,
-                    "singleUse": a.single_use,
-                })).collect::<Vec<_>>(),
+                "actions": app.actions.items.iter().map(|a| {
+                    let mut value = json!({
+                        "id": a.id,
+                        "name": a.name,
+                        "description": a.description,
+                        "kind": a.kind,
+                        "icon": a.icon,
+                        "has_script": a.script.is_some(),
+                        "path": a.position.path,
+                        "visible": a.position.visible,
+                        "singleUse": a.single_use,
+                    });
+                    if a.kind == ActionKind::Pipeline {
+                        value["stages"] = stages_json(&app, a, None);
+                    }
+                    value
+                }).collect::<Vec<_>>(),
             }),
             LoadedApp::Errored { id, error } => json!({ "id": id, "error": error }),
         })
@@ -532,6 +627,13 @@ fn list_apps(host: &ToolHost<'_>) -> Result<Value> {
 fn get_app(host: &ToolHost<'_>, id: &str) -> Result<Value> {
     let app = load_app(host, id)?;
     let mut value = serde_json::to_value(&app)?;
+    for entry in value["actions"].as_array_mut().into_iter().flatten() {
+        if let Some(action) = entry["id"].as_str().and_then(|id| app.action(id))
+            && action.kind == ActionKind::Pipeline
+        {
+            entry["stages"] = stages_json(&app, action, Some(&host.store));
+        }
+    }
     let scripts: Map<String, Value> = app
         .actions
         .items
@@ -1345,21 +1447,17 @@ fn set_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
             Some("build-run") => ActionKind::BuildRun,
             _ => ActionKind::Custom,
         });
-        if kind == ActionKind::Pipeline {
-            bail!("use run_pipeline to create and start a pipeline");
+        if kind == ActionKind::Pipeline && args.get("stages").is_none() {
+            bail!("a new pipeline needs stages");
         }
-        if kind != ActionKind::Custom && app.action_of(kind).is_some() {
+        if kind.is_standard() && app.action_of(kind).is_some() {
             bail!("the app already has a {kind:?} action");
         }
         let default = ActionDef::new(kind, &settings);
         let name = opt_str(args, "name")
             .or(requested.as_deref())
-            .or(if kind == ActionKind::Custom {
-                None
-            } else {
-                Some(default.name.as_str())
-            })
-            .context("a new custom action needs a name or an action_id")?
+            .or(kind.is_standard().then_some(default.name.as_str()))
+            .context("a new custom action or pipeline needs a name or an action_id")?
             .to_string();
         let id = match requested {
             Some(id) if ids::is_slug(&id) => id,
@@ -1382,6 +1480,22 @@ fn set_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
     {
         bail!("a single-use action stays hidden at the root until it is kept in the editor");
     }
+    let is_pipeline = app
+        .action(&action_id)
+        .is_some_and(|action| action.kind == ActionKind::Pipeline);
+    if is_pipeline {
+        for name in ["script", "working_directory", "child_processes"] {
+            if args.get(name).is_some() {
+                bail!("a pipeline has no {name}; its steps have their own");
+            }
+        }
+    } else if args.get("stages").is_some() {
+        bail!("stages are only available for pipelines (kind \"pipeline\")");
+    }
+    let stages = args
+        .get("stages")
+        .map(|stages| parse_stages(app_id, &action_id, stages))
+        .transpose()?;
     let description = description_update(args)?;
     let mut changed = Vec::new();
     let key = EntryKey::Action(action_id.clone());
@@ -1460,12 +1574,36 @@ fn set_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
         app.actions.set_visible(&key, visible);
         changed.push("visibility");
     }
+    let mut step_scripts = Vec::new();
+    if let Some((stages, scripts)) = stages {
+        let action = app.action_mut(&action_id).expect("the action exists");
+        let old = action.clone();
+        action.stages = stages;
+        if action.lost_inline_step(&old)
+            && host
+                .manager
+                .active_for_app(app_id)
+                .iter()
+                .any(|run| run.info().is_action(app_id, &action_id))
+        {
+            bail!("stop the pipeline before removing its inline steps");
+        }
+        step_scripts = scripts;
+        changed.push("stages");
+    }
     app.validate().map_err(anyhow::Error::msg)?;
     if let Some(script) = opt_str(args, "script") {
         host.store.write_script(&mut app, &action_id, script)?;
         changed.push("script");
     }
+    for (step, script) in &step_scripts {
+        host.store
+            .write_step_script(&mut app, &action_id, step, script)?;
+    }
     host.store.save_app(&app)?;
+    if changed.contains(&"stages") {
+        host.store.prune_step_scripts(&app, &action_id);
+    }
     if changed.contains(&"retention") {
         // A smaller retention shrinks the history right away.
         let _ = host.manager.apply_history_retention(&app);
@@ -1484,7 +1622,7 @@ fn set_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
             before: Some(before),
         },
     );
-    Ok(json!({ "action": action }))
+    Ok(json!({ "action": action_json(&app, action, &host.store)? }))
 }
 
 fn delete_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
@@ -1534,6 +1672,7 @@ fn delete_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value
                 log::warn!("cannot remove {}: {error}", path.display());
             }
         }
+        host.store.remove_step_scripts(app_id, &action.id);
     }
     host.changed(
         agent,

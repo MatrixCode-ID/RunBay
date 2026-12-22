@@ -1803,7 +1803,7 @@ export component ActionTree inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                         icon: Icons.action-icon("play_arrow");
                         icon-size: 16px;
-                        tooltip: "Run " + row.action.name + (row.action.description == "" ? "" : "\n" + row.action.description);
+                        tooltip: "Run " + ActionTreeBridge.tooltip(row.action);
                         enabled: row.action.enabled;
                         clicked => { root.run(row.action.id); }
                     }
@@ -2026,7 +2026,7 @@ export component ActionBar inherits Rectangle {
         if action.kind != "separator": SymbolButton {
             icon: action.has-image ? action.image : Icons.action-icon(action.icon-name);
             colorize-icon: !action.has-image;
-            tooltip: action.name + (action.description == "" ? "" : "\n" + action.description);
+            tooltip: ActionTreeBridge.tooltip(action);
             size: root.size;
             icon-size: 18px;
             enabled: action.enabled;

@@ -1,5 +1,7 @@
 //! The app editor page: a draft of the app with its actions and scripts, committed on Save.
 
+mod stages;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -7,6 +9,7 @@ use std::rc::Rc;
 use anyhow::{Context, Result, bail};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use self::stages::{StageKey, StepScripts};
 use super::{Controller, convert, groups::GroupOptions};
 use crate::data::{
     ACTION_ICONS, ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey,
@@ -28,19 +31,24 @@ pub struct Draft {
     app: AppDef,
     is_new: bool,
     scripts: HashMap<String, String>,
+    step_scripts: StepScripts,
     selected: usize,
     selected_structure: Option<EntryKey>,
+    /// Selected entry in the stage list of the selected pipeline.
+    selected_stage: Option<StageKey>,
     icon: Option<IconChange>,
     /// Pending custom image changes per action id.
     action_icons: HashMap<String, IconChange>,
     app_env: Rc<VecModel<EnvRow>>,
     action_env: Rc<VecModel<EnvRow>>,
+    step_env: Rc<VecModel<EnvRow>>,
     baseline: Option<DraftBaseline>,
 }
 
 struct DraftBaseline {
     app: AppDef,
     scripts: HashMap<String, String>,
+    step_scripts: StepScripts,
     disk: Option<DraftFiles>,
 }
 
@@ -115,7 +123,7 @@ impl Draft {
     }
 
     fn add_action(&mut self, kind: ActionKind, settings: &crate::data::Settings) -> Result<()> {
-        if kind != ActionKind::Custom && self.app.action_of(kind).is_some() {
+        if kind.is_standard() && self.app.action_of(kind).is_some() {
             bail!("the app already has a {kind:?} action");
         }
         let mut action = ActionDef::new(kind, settings);
@@ -136,6 +144,8 @@ impl Draft {
         if let Some(key) = self.selection() {
             for removed in self.app.actions.remove(&key) {
                 self.scripts.remove(&removed.id);
+                self.step_scripts
+                    .retain(|(pipeline, _), _| *pipeline != removed.id);
                 self.action_icons.remove(&removed.id);
             }
             self.selected = self
@@ -308,7 +318,14 @@ impl Controller {
                 (a.id.clone(), text)
             })
             .collect();
+        let mut step_scripts = StepScripts::new();
+        for action in &app.actions.items {
+            Draft::load_step_scripts(&mut step_scripts, &self.store(), &app, action);
+        }
         let draft = Draft {
+            step_scripts,
+            selected_stage: None,
+            step_env: Rc::new(VecModel::default()),
             app_env: Rc::new(VecModel::from(env_rows(&app.env))),
             action_env: Rc::new(VecModel::default()),
             app,
@@ -359,6 +376,7 @@ impl Controller {
         });
         g.set_app_env(ModelRc::from(draft.app_env.clone()));
         g.set_action_env(ModelRc::from(draft.action_env.clone()));
+        g.set_step_env(ModelRc::from(draft.step_env.clone()));
         *self.editor.borrow_mut() = Some(draft);
         self.refresh_editor_icon();
         self.load_selected_action();
@@ -367,6 +385,7 @@ impl Controller {
             draft.baseline = Some(DraftBaseline {
                 app: draft.app.clone(),
                 scripts: draft.scripts.clone(),
+                step_scripts: draft.step_scripts.clone(),
                 disk: (!is_new)
                     .then(|| draft_files(&self.store(), &draft.app.id).ok())
                     .flatten(),
@@ -413,7 +432,13 @@ impl Controller {
         let Some(d) = editor.as_ref() else { return };
         let selected = d.selection();
         let expanded = self.state.borrow();
-        let active = self.manager().active_for_app(&d.app.id);
+        let active: Vec<_> = self
+            .manager()
+            .active_for_app(&d.app.id)
+            .iter()
+            .map(crate::runner::Run::info)
+            .collect();
+        let saved = self.app(&d.app.id);
         let mut tree = convert::action_tree_rows(
             &d.app.actions,
             expanded.expanded_folders.get(&d.app.id),
@@ -423,40 +448,18 @@ impl Controller {
                     return ActionButton::default();
                 };
                 let image = self.draft_action_image(d, action);
-                let running = active
-                    .iter()
-                    .map(crate::runner::Run::info)
-                    .filter(|info| info.is_action(&d.app.id, id))
-                    .collect::<Vec<_>>();
-                let saved = self.app(&d.app.id);
-                let enabled = saved
+                let mut button = convert::button_state(&d.app.id, action, &active);
+                // The run button starts the saved version of the action.
+                let unavailable = saved
                     .as_ref()
-                    .and_then(|app| {
-                        app.action(id).map(|action| {
-                            if action.kind == ActionKind::BuildRun {
-                                [ActionKind::Build, ActionKind::Run].iter().all(|kind| {
-                                    app.action_of(*kind).is_some_and(|dep| dep.script.is_some())
-                                })
-                            } else {
-                                action.script.is_some()
-                            }
-                        })
-                    })
-                    .unwrap_or(false);
-                ActionButton {
-                    id: id.into(),
-                    name: action.name.clone().into(),
-                    description: action.description.as_deref().unwrap_or_default().into(),
-                    icon_name: action.icon_name().into(),
-                    has_image: image.is_some(),
-                    image: image.unwrap_or_default(),
-                    enabled: enabled && !action.single_use,
-                    single_use: action.single_use,
-                    status: if running.is_empty() { "" } else { "running" }.into(),
-                    busy: running.iter().any(crate::runner::RunInfo::is_busy),
-                    agent: running.iter().any(|run| run.agent.is_some()),
-                    ..ActionButton::default()
+                    .and_then(|app| Some(self.unavailable(app, app.action(id)?)));
+                button.enabled = unavailable == Some(None) && !action.single_use;
+                if button.note.is_empty() {
+                    button.note = unavailable.flatten().unwrap_or_default().into();
                 }
+                button.has_image = image.is_some();
+                button.image = image.unwrap_or_default();
+                button
             },
         );
         tree.retain(|row| row.shown);
@@ -526,6 +529,15 @@ impl Controller {
         } else {
             g.set_actions(ModelRc::new(VecModel::from(actions)));
         }
+        self.load_stages(d);
+        g.set_removal_warning(match d.pipelines_losing_selection() {
+            names if names.is_empty() => SharedString::new(),
+            names => format!(
+                "These pipelines use it and stop working: {}.",
+                names.join(", ")
+            )
+            .into(),
+        });
         g.set_can_add_build(d.app.action_of(ActionKind::Build).is_none());
         g.set_can_add_run(d.app.action_of(ActionKind::Run).is_none());
         g.set_can_add_build_run(d.app.action_of(ActionKind::BuildRun).is_none());
@@ -597,6 +609,7 @@ impl Controller {
         if d.selected_structure.is_some() {
             return Ok(());
         }
+        self.commit_stage(d)?;
         let Some(action) = d.app.actions.items.get_mut(d.selected) else {
             return Ok(());
         };
@@ -617,12 +630,15 @@ impl Controller {
                 .insert(action.id.clone(), g.get_script().to_string());
         }
         let dir = g.get_action_working_directory().trim().to_string();
-        action.working_directory = (!dir.is_empty()).then_some(dir);
-        action.child_processes = match g.get_child_processes_index() {
-            1 => ChildProcesses::Terminate,
-            2 => ChildProcesses::Keep,
-            _ => ChildProcesses::Wait,
-        };
+        // The steps of a pipeline have their own.
+        if action.kind != ActionKind::Pipeline {
+            action.working_directory = (!dir.is_empty()).then_some(dir);
+            action.child_processes = match g.get_child_processes_index() {
+                1 => ChildProcesses::Terminate,
+                2 => ChildProcesses::Keep,
+                _ => ChildProcesses::Wait,
+            };
+        }
         action.persistent = action.kind == ActionKind::Custom && g.get_persistent();
         action.env = env;
         action.when_running = when_running_of(g.get_when_running_index());
@@ -648,6 +664,7 @@ impl Controller {
                 }
             }
         };
+        self.bind_stages();
         g.on_script_line_count(|script| {
             (script.bytes().filter(|&byte| byte == b'\n').count() + 1) as i32
         });
@@ -1101,6 +1118,8 @@ impl Controller {
                             self.store().read_script(&app, &action.id),
                         );
                     }
+                    let store = self.store();
+                    Draft::load_step_scripts(&mut draft.step_scripts, &store, &app, action);
                     draft.app.actions.items.push(action.clone());
                 }
             }
@@ -1155,6 +1174,12 @@ impl Controller {
                 .items
                 .iter()
                 .any(|a| draft.scripts.get(&a.id) != baseline.scripts.get(&a.id))
+            || app.actions.items.iter().any(|a| {
+                a.pipeline_steps().any(|step| {
+                    let key = (a.id.clone(), step.id.clone());
+                    draft.step_scripts.get(&key) != baseline.step_scripts.get(&key)
+                })
+            })
             || draft.icon.is_some()
             || !draft.action_icons.is_empty()
     }
@@ -1211,6 +1236,10 @@ impl Controller {
             bail!("This group no longer exists.");
         }
 
+        if d.is_new {
+            // Report an incomplete pipeline before the app's folder is created.
+            stages::finish(&mut d.app.clone(), &d.app, &d.step_scripts)?;
+        }
         let mut app = if d.is_new {
             let settings = self.settings().read().unwrap().clone();
             self.store().create_app(&name, &settings)?
@@ -1257,8 +1286,20 @@ impl Controller {
             action.script = old.and_then(|p| p.script.clone());
             action.icon_file = old.and_then(|p| p.icon_file.clone());
         }
+        let step_scripts = stages::finish(&mut app, &previous, &d.step_scripts)?;
         app.validate().map_err(anyhow::Error::msg)?;
         for old in &previous.actions.items {
+            if app
+                .action(&old.id)
+                .is_some_and(|action| action.lost_inline_step(old))
+                && self
+                    .manager()
+                    .active_for_app(&app.id)
+                    .iter()
+                    .any(|run| run.info().is_action(&app.id, &old.id))
+            {
+                bail!("stop {} before removing its scripts", old.name);
+            }
             if app.action(&old.id).is_none()
                 && self
                     .manager()
@@ -1274,6 +1315,11 @@ impl Controller {
                 let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
                 self.store().write_script(&mut app, action_id, &text)?;
             }
+        }
+        for (pipeline, step, text) in &step_scripts {
+            let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+            self.store()
+                .write_step_script(&mut app, pipeline, step, &text)?;
         }
         // Scripts and images of removed actions.
         for old in &previous.actions.items {
@@ -1314,6 +1360,11 @@ impl Controller {
             None => {}
         }
         self.store().save_app(&app)?;
+        for old in &previous.actions.items {
+            if old.kind == ActionKind::Pipeline {
+                self.store().prune_step_scripts(&app, &old.id);
+            }
+        }
         let _ = self.manager().apply_history_retention(&app);
         *editor = None;
         drop(editor);
@@ -1906,6 +1957,9 @@ mod tests {
     fn remove_last_action_and_restore_defaults_without_duplicate_roles() {
         let settings = crate::data::Settings::default();
         let mut draft = Draft {
+            step_scripts: StepScripts::new(),
+            selected_stage: None,
+            step_env: Rc::new(VecModel::default()),
             app: AppDef::new("a", "A", &settings),
             is_new: true,
             scripts: HashMap::from([("build".into(), "old script".into())]),

@@ -3,7 +3,8 @@
 import { TextEdit, ScrollView, ListView, AboutSlint, CheckBox } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { FilterChip, ConnectedButtonGroup, SettingsSection, SettingsRow, KeyboardRow, TextField, SymbolButton, StatusBadge, AgentChip, Avatar, DialogFrame, PillButton, ToggleSwitch, Dropdown, MenuSurface, MenuEntry, ActionTree, PanelSplitter, TonalIcon } from "components.slint";
-import { ActionTreeRow, ProfileBridge } from "types.slint";
+import { ActionTreeRow, StageRow, ProfileBridge } from "types.slint";
+import { StageList } from "pipeline.slint";
 
 export struct EnvRow {
     key: string,
@@ -84,6 +85,37 @@ export global EditorBridge {
     in-out property <bool> action-is-custom;
     in-out property <bool> action-has-script-file;
     in-out property <bool> action-is-build-run;
+    // Names the pipelines that break when the selected entry is deleted.
+    in-out property <string> removal-warning;
+    in-out property <bool> action-is-pipeline;
+    in-out property <[StageRow]> stages;
+    in-out property <string> selected-stage;
+    // "action", "script", "group", or "" without a selection.
+    in-out property <string> stage-entry-type;
+    in-out property <string> stage-warning;
+    in-out property <bool> group-fail-fast;
+    in-out property <string> step-name;
+    in-out property <string> step-name-hint;
+    in-out property <[string]> step-app-labels;
+    in-out property <int> step-app-index;
+    in-out property <[string]> step-action-labels;
+    in-out property <int> step-action-index;
+    in-out property <string> step-script;
+    in-out property <bool> step-continue-on-error;
+    in-out property <bool> step-always;
+    in-out property <string> step-timeout;
+    in-out property <string> step-working-directory;
+    in-out property <[EnvRow]> step-env;
+    callback stage-select(string);
+    callback stage-add(string);
+    callback stage-remove(string);
+    callback stage-drop(string, string, string);
+    callback stage-nudge(string, int);
+    callback step-app-selected(int);
+    callback step-action-selected(int);
+    callback step-env-edited(int, string, string);
+    callback step-env-removed(int);
+    callback step-env-added();
     callback cancel();
     callback save();
     callback choose-icon();
@@ -162,6 +194,8 @@ export global SettingsBridge {
     in-out property <string> count-build-run;
     in-out property <int> retention-custom;
     in-out property <string> count-custom;
+    in-out property <int> retention-pipeline;
+    in-out property <string> count-pipeline;
     in-out property <bool> auto-update;
     in-out property <int> mcp-index;
     in-out property <string> update-status;
@@ -336,6 +370,137 @@ export component EnvTable inherits VerticalLayout {
     }
 }
 
+// The stages of the selected pipeline and the fields of the selected step.
+component PipelineEditor inherits VerticalLayout {
+    spacing: 8px;
+    EditorHeading {
+        title: "Steps";
+        description: "Steps run from top to bottom. The pipeline stops at the first failure. Drag a step by its icon to reorder it or to move it into a parallel group.";
+        icon: Icons.account-tree;
+    }
+    if EditorBridge.stages.length == 0: Text {
+        text: "Add a step to use this pipeline.";
+        color: Theme.on-surface-variant;
+        wrap: word-wrap;
+    }
+    if EditorBridge.stages.length > 0: StageList {
+        rows: EditorBridge.stages;
+        selected-key: EditorBridge.selected-stage;
+        selected(key) => { EditorBridge.stage-select(key); }
+        removed(key) => { EditorBridge.stage-remove(key); }
+        moved(source, target, zone) => { EditorBridge.stage-drop(source, target, zone); }
+        nudged(key, delta) => { EditorBridge.stage-nudge(key, delta); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        PillButton {
+            text: "+ Action";
+            style: "tonal";
+            clicked => { EditorBridge.stage-add("action"); }
+        }
+        PillButton {
+            text: "+ Script";
+            style: "tonal";
+            clicked => { EditorBridge.stage-add("script"); }
+        }
+        PillButton {
+            text: "+ Parallel group";
+            style: "tonal";
+            clicked => { EditorBridge.stage-add("group"); }
+        }
+    }
+    if EditorBridge.stage-entry-type == "group": VerticalLayout {
+        spacing: 8px;
+        EditorHeading { title: "Selected group"; icon: Icons.call-split; }
+        HorizontalLayout {
+            spacing: 8px;
+            FieldLabel { text: "Stop the other steps when one fails"; vertical-alignment: center; horizontal-stretch: 1; }
+            ToggleSwitch {
+                accessible-label: "Stop the other steps when one fails";
+                checked <=> EditorBridge.group-fail-fast;
+            }
+        }
+    }
+    if EditorBridge.stage-entry-type == "action" || EditorBridge.stage-entry-type == "script": VerticalLayout {
+        spacing: 8px;
+        EditorHeading { title: "Selected step"; icon: EditorBridge.stage-entry-type == "script" ? Icons.code : Icons.play; }
+        if EditorBridge.stage-warning != "": Text {
+            text: EditorBridge.stage-warning;
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+        EditorField {
+            label: EditorBridge.stage-entry-type == "script" ? "Step name" : "Step name (optional)";
+            TextField {
+                label: "Step name";
+                text <=> EditorBridge.step-name;
+                placeholder-text: EditorBridge.stage-entry-type == "script" ? "Script" : EditorBridge.step-name-hint;
+            }
+        }
+        if EditorBridge.stage-entry-type == "action": EditorField {
+            label: "App";
+            Dropdown {
+                accessible-label: "Step app";
+                model: EditorBridge.step-app-labels;
+                current-index: EditorBridge.step-app-index;
+                commit-selection: false;
+                selected-index(index) => { EditorBridge.step-app-selected(index); }
+            }
+        }
+        if EditorBridge.stage-entry-type == "action": EditorField {
+            label: "Action";
+            Dropdown {
+                accessible-label: "Step action";
+                model: EditorBridge.step-action-labels;
+                current-index: EditorBridge.step-action-index;
+                commit-selection: false;
+                selected-index(index) => { EditorBridge.step-action-selected(index); }
+            }
+        }
+        if EditorBridge.stage-entry-type == "script": FieldLabel { text: "Script (PowerShell)"; }
+        if EditorBridge.stage-entry-type == "script": ScriptEditor { text <=> EditorBridge.step-script; }
+        HorizontalLayout {
+            spacing: 8px;
+            FieldLabel { text: "Continue when this step fails"; vertical-alignment: center; horizontal-stretch: 1; }
+            ToggleSwitch {
+                accessible-label: "Continue when this step fails";
+                checked <=> EditorBridge.step-continue-on-error;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            FieldLabel { text: "Run even after an earlier failure"; vertical-alignment: center; horizontal-stretch: 1; }
+            ToggleSwitch {
+                accessible-label: "Run even after an earlier failure";
+                checked <=> EditorBridge.step-always;
+            }
+        }
+        EditorField {
+            label: "Time limit in seconds (empty: none)";
+            TextField {
+                label: "Time limit in seconds";
+                text <=> EditorBridge.step-timeout;
+                input-type: number;
+            }
+        }
+        EditorField {
+            label: "Working directory (empty: the target's)";
+            TextField {
+                label: "Step working directory";
+                text <=> EditorBridge.step-working-directory;
+            }
+        }
+        FieldLabel { text: "Environment overrides for this step"; }
+        EnvTable {
+            rows: EditorBridge.step-env;
+            edited(i, k, v) => { EditorBridge.step-env-edited(i, k, v); }
+            removed(i) => { EditorBridge.step-env-removed(i); }
+            added => { EditorBridge.step-env-added(); }
+        }
+    }
+}
+
 export component EditorPage inherits Rectangle {
     in-out property <bool> is-new <=> EditorBridge.is-new;
     in-out property <image> icon <=> EditorBridge.icon;
@@ -411,7 +576,7 @@ export component EditorPage inherits Rectangle {
         add-action-menu.show();
     }
     private property <length> add-menu-height: (1 + (EditorBridge.can-add-build ? 1 : 0)
-        + (EditorBridge.can-add-run ? 1 : 0) + (EditorBridge.can-add-build-run ? 1 : 0))
+        + (EditorBridge.can-add-run ? 1 : 0) + (EditorBridge.can-add-build-run ? 1 : 0) + 1)
         * (Theme.menu-row-height + 2px) + 2px;
     background: Theme.surface;
     // Swallow clicks so they do not reach the page below.
@@ -618,7 +783,8 @@ export component EditorPage inherits Rectangle {
                             size: 32px;
                             enabled: EditorBridge.selected-key != "";
                             clicked => {
-                                if EditorBridge.selected-entry-type == "folder" && EditorBridge.folder-action-count > 0 {
+                                if (EditorBridge.selected-entry-type == "folder" && EditorBridge.folder-action-count > 0)
+                                    || EditorBridge.removal-warning != "" {
                                     root.confirm-folder-delete = true;
                                 } else { EditorBridge.tree-remove(); }
                             }
@@ -713,8 +879,9 @@ export component EditorPage inherits Rectangle {
                             wrap: word-wrap;
                         }
                         Rectangle { height: 1px; background: Theme.outline-variant; }
-                        EditorHeading { title: "Script"; icon: Icons.code; }
-                        if !action-is-build-run: HorizontalLayout {
+                        if EditorBridge.action-is-pipeline: PipelineEditor { }
+                        if !EditorBridge.action-is-pipeline: EditorHeading { title: "Script"; icon: Icons.code; }
+                        if !action-is-build-run && !EditorBridge.action-is-pipeline: HorizontalLayout {
                             spacing: 8px;
                             FieldLabel {
                                 text: "Script (PowerShell)";
@@ -734,7 +901,7 @@ export component EditorPage inherits Rectangle {
                                 clicked => { root.reload-script(); }
                             }
                         }
-                        if !action-is-build-run: ScriptEditor { text <=> script; }
+                        if !action-is-build-run && !EditorBridge.action-is-pipeline: ScriptEditor { text <=> script; }
                         if action-is-build-run: Text {
                             text: "Build + Run runs the Build script, then the Run script when the build succeeded.";
                             color: Theme.on-surface-variant;
@@ -742,7 +909,7 @@ export component EditorPage inherits Rectangle {
                         }
                         Rectangle { height: 1px; background: Theme.outline-variant; }
                         EditorHeading { title: "Environment"; icon: Icons.data-object; }
-                        FieldLabel { text: "Environment overrides"; }
+                        FieldLabel { text: EditorBridge.action-is-pipeline ? "Environment overrides for every step" : "Environment overrides"; }
                         EnvTable {
                             rows: action-env;
                             edited(i, k, v) => { root.action-env-edited(i, k, v); }
@@ -751,7 +918,7 @@ export component EditorPage inherits Rectangle {
                         }
                         Rectangle { height: 1px; background: Theme.outline-variant; }
                         EditorHeading { title: "Behavior"; icon: Icons.settings; }
-                        EditorField {
+                        if !EditorBridge.action-is-pipeline: EditorField {
                             label: "Working directory (empty: the app's)";
                             TextField {
                                 text <=> action-working-directory;
@@ -759,14 +926,14 @@ export component EditorPage inherits Rectangle {
                             }
                         }
                         EditorField {
-                            label: "When the app is still running";
+                            label: EditorBridge.action-is-pipeline ? "When an involved app is still running" : "When the app is still running";
                             Dropdown {
                                 accessible-label: "When the app is still running";
                                 model: ["Ask", "Reject", "Stop and restart", "Run in parallel"];
                                 current-index <=> when-running-index;
                             }
                         }
-                        EditorField {
+                        if !EditorBridge.action-is-pipeline: EditorField {
                             label: "Child processes after the script exits";
                             Dropdown {
                                 accessible-label: "Child processes after the script exits";
@@ -808,10 +975,13 @@ export component EditorPage inherits Rectangle {
         }
     }
     if confirm-folder-delete: DialogFrame {
-        title: "Delete folder?";
+        title: EditorBridge.selected-entry-type == "folder" ? "Delete folder?" : "Delete action?";
         dismissed => { root.confirm-folder-delete = false; }
         Text {
-            text: "Delete this folder and its " + EditorBridge.folder-action-count + " actions?";
+            text: (EditorBridge.selected-entry-type == "folder"
+                ? "Delete this folder and its " + EditorBridge.folder-action-count + " actions?"
+                : "Delete " + action-name + "?")
+                + (EditorBridge.removal-warning == "" ? "" : "\n\n" + EditorBridge.removal-warning);
             wrap: word-wrap;
             color: Theme.on-surface;
         }
@@ -853,10 +1023,15 @@ export component EditorPage inherits Rectangle {
             }
             MenuEntry {
                 first: !EditorBridge.can-add-build && !EditorBridge.can-add-run && !EditorBridge.can-add-build-run;
-                last: true;
                 text: "Custom action";
                 icon: Icons.terminal;
                 clicked => { root.add-action("custom"); add-action-menu.close(); }
+            }
+            MenuEntry {
+                last: true;
+                text: "Pipeline";
+                icon: Icons.account-tree;
+                clicked => { root.add-action("pipeline"); add-action-menu.close(); }
             }
         }
     }
@@ -1674,6 +1849,15 @@ export component SettingsPage inherits Rectangle {
                                                 divider: true;
                                                 mode <=> retention-custom;
                                                 count <=> count-custom;
+                                                focused(y, height) => { root.reveal-control(y, height); }
+                                                changed => { root.changed(); }
+                                            }
+                                            RetentionDefaultRow {
+                                                label: "Pipeline";
+                                                hint: "Keep output from saved pipelines.";
+                                                divider: true;
+                                                mode <=> SettingsBridge.retention-pipeline;
+                                                count <=> SettingsBridge.count-pipeline;
                                                 focused(y, height) => { root.reveal-control(y, height); }
                                                 changed => { root.changed(); }
                                             }

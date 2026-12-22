@@ -40,6 +40,14 @@ impl ActionKind {
     pub fn has_script(self) -> bool {
         !matches!(self, ActionKind::BuildRun | ActionKind::Pipeline)
     }
+
+    /// Whether an app has at most one action of this kind.
+    pub fn is_standard(self) -> bool {
+        matches!(
+            self,
+            ActionKind::Build | ActionKind::Run | ActionKind::BuildRun
+        )
+    }
 }
 
 /// What happens when an action is triggered while its app still has an active run.

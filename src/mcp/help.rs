@@ -53,9 +53,11 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "pipelines",
-        "Use run_pipeline to run several steps in one call instead of waiting for each run_action. stages is an ordered list. A stage is one step or a parallel group {parallel: [steps], fail_fast}. A step has either action_id (a saved action, with app_id for another app) or script with a name (temporary PowerShell in the pipeline's app). The pipeline stops at the first failing step and skips the rest: continue_on_error tolerates a failure, always runs a step even after a failure (cleanup), and fail_fast stops the rest of a group. timeout_seconds terminates one step. Steps share the folder in $env:RUNBAY_PIPELINE_DIR, which is deleted after the run, and read RUNBAY_STEP_ID, RUNBAY_STEP_INDEX, RUNBAY_STEP_COUNT, RUNBAY_PIPELINE_STATUS (success or failed so far), RUNBAY_PREVIOUS_STEP_STATUS, and RUNBAY_PREVIOUS_STEP_EXIT_CODE. Values in env override the target action's; a step's env overrides the pipeline's. The whenRunning rule and if_running apply to every app involved, and nothing starts when one refuses. A run has one status, exit code, and log; steps lists every step with its status (pending, running, success, failed, stopped, skipped). Read one step with read_output and its id in step. stop_run stops every step. Pipelines do not nest; the limits are 64 steps and 16 per group.",
+        "Use run_pipeline to run several steps in one call instead of waiting for each run_action. stages is an ordered list. A stage is one step or a parallel group {parallel: [steps], fail_fast}. A step has either action_id (a saved action, with app_id for another app) or script with a name (temporary PowerShell in the pipeline's app). The pipeline stops at the first failing step and skips the rest: continue_on_error tolerates a failure, always runs a step even after a failure (cleanup), and fail_fast stops the rest of a group. timeout_seconds terminates one step. Steps share the folder in $env:RUNBAY_PIPELINE_DIR, which is deleted after the run, and read RUNBAY_STEP_ID, RUNBAY_STEP_INDEX, RUNBAY_STEP_COUNT, RUNBAY_PIPELINE_STATUS (success or failed so far), RUNBAY_PREVIOUS_STEP_STATUS, and RUNBAY_PREVIOUS_STEP_EXIT_CODE. Values in env override the target action's; a step's env overrides the pipeline's. The whenRunning rule and if_running apply to every app involved, and nothing starts when one refuses. A run has one status, exit code, and log; steps lists every step with its status (pending, running, success, failed, stopped, skipped). Read one step with read_output and its id in step. stop_run stops every step. Pipelines do not nest; the limits are 64 steps and 16 per group. To keep a pipeline as an action with a card button, use set_action with kind pipeline, a name, and the same stages and env, then start it with run_action. get_app returns the stages with their inline scripts in the form set_action accepts; stages replaces the whole list, so send every step you want to keep. Removing an action does not remove the pipelines that use it: their step fails to resolve until you change it.",
         &[
             "run_pipeline",
+            "set_action",
+            "run_action",
             "wait_run",
             "get_run",
             "read_output",
@@ -134,10 +136,10 @@ fn result_shape(name: &str) -> &'static str {
     match name {
         "help" => "Overview, feature guide, or tool reference with examples.",
         "list_apps" => {
-            "{apps: [{id, name, group, order, last_status, actions}]}; actions include path, visible, and singleUse."
+            "{apps: [{id, name, group, order, last_status, actions}]}; actions include path, visible, and singleUse; a pipeline includes its stages."
         }
         "get_app" => {
-            "Full app definition with typed action entries and scripts keyed by action id."
+            "Full app definition with typed action entries and scripts keyed by action id. A pipeline's stages include their inline scripts."
         }
         "list_runs" => "{runs: [run summaries]}, newest first.",
         "get_run" => {
@@ -204,6 +206,11 @@ pub(crate) fn get(topic: Option<&str>) -> Result<Value> {
                     {"app_id":"my-service","action_id":"build","working_directory":"C:\\src\\my-service"},
                     {"id":"migrate","name":"Migrate","script":"Write-Output 'Migrating'","env":{"TARGET":"local"},"continue_on_error":true}
                 ],"if_running":"restart"}}),
+                json!({"name":"set_action","arguments":{"app_id":"my-app","kind":"pipeline","name":"Release","stages":[
+                    {"action_id":"build"},
+                    {"name":"Package","script":"Write-Output 'Packaging'"}
+                ]}}),
+                json!({"name":"run_action","arguments":{"app_id":"my-app","action_id":"release","wait":true}}),
                 json!({"name":"get_run","arguments":{"run_id":"20261222-101530-verify-a3f1"}}),
                 json!({"name":"read_output","arguments":{"run_id":"20261222-101530-verify-a3f1","step":"count-files","tail":50}}),
             ]

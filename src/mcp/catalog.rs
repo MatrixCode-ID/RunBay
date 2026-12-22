@@ -396,7 +396,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "set_action",
-        description: "Create or update a runnable action, folder, or separator. Use type=folder with path and optional new_path, or type=separator with path and index. Descriptions apply to executable entries. For actions, kind restores a missing standard role; existing kinds cannot change. An empty PowerShell script removes it. working_directory and env override the app.",
+        description: "Create or update a runnable action, folder, or separator. Use type=folder with path and optional new_path, or type=separator with path and index. Descriptions apply to executable entries. For actions, kind restores a missing standard role; existing kinds cannot change. An empty PowerShell script removes it. working_directory and env override the app. kind=pipeline with stages saves a pipeline; stages replaces the whole list, including inline scripts.",
         read_only: false,
         schema: || {
             object(
@@ -408,7 +408,8 @@ pub const TOOLS: &[ToolDef] = &[
                     "new_path": { "type": "string", "description": "New full path for a folder rename or move." },
                     "index": { "type": "integer", "description": "Unique index among siblings. New entries append when omitted." },
                     "visible": { "type": "boolean", "description": "Show an action or folder subtree on the card. Hidden actions remain runnable." },
-                    "kind": { "type": "string", "enum": ["build", "run", "buildRun", "custom"] },
+                    "kind": { "type": "string", "enum": ["build", "run", "buildRun", "custom", "pipeline"] },
+                    "stages": stages_schema(),
                     "description": { "type": ["string", "null"], "description": "Multiline plain text. Omit to preserve the current description; blank or null clears it." },
                     "name": { "type": "string" },
                     "icon": { "type": ["string", "null"], "description": "Action Material Symbol; null restores the default.", "enum": [null, "", "build", "play_arrow", "rocket_launch", "terminal", "refresh", "folder", "folder_open", "description", "settings", "desktop_windows", "bubble_chart", "code", "integration_instructions", "code_blocks", "data_object", "account_tree"] },

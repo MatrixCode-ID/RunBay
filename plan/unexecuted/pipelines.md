@@ -230,6 +230,23 @@ Phase 1:
 
 Phase 1 also changed the runner so `last_for_app` returns only runs the app owns.
 
+Phase 2:
+
+- `stages` in `set_action` replaces the whole list, and every inline step carries its
+  script. `get_app` returns the same form, so an agent can read, change, and send it back.
+- A running pipeline can be changed, but its inline scripts cannot be removed, because a
+  later step still reads them.
+- Removal confirmations name a pipeline that uses the removed action, or a Build + Run
+  that depends on it. Deleting an app names none: its own pipelines go with it, and
+  pipelines of other apps are outside the rule of §3.2.
+- The step kind (action or script) is chosen when the step is added. A new parallel group
+  starts with one step, and a group without steps disappears.
+- The editor gives new steps their id from the final name when the app is saved; ids of
+  saved steps never change.
+- Alt+Up and Alt+Down reorder with the keyboard, in addition to dragging.
+- With several running steps the tooltip lists them all: `2/5: Lint, Test`.
+- A step warning is shown as an icon with a tooltip, and as text for the selected step.
+
 ### Checks
 
 | Phase | Check | Run | Result |
@@ -237,6 +254,8 @@ Phase 1 also changed the runner so `last_for_app` returns only runs the app owns
 | Baseline | fmt, clippy, all tests before any change | `20261222-081728-pipelines-baseline-check-e6b4` | Passed |
 | 1 | fmt, clippy, all tests (24 in `tests/mcp.rs`, 33 in `tests/runner.rs`) | `20261222-085956-pipelines-phase-1-check-9a68` | Passed |
 | 1 | Claude MCP smoke | `20261222-090508-claude-mcp-check-7c47` | Not verified, see below |
+| 2 | fmt, clippy, all tests (107 unit, 26 in `tests/mcp.rs`) | `20261222-092709-pipelines-phase-2-check-a0db` | Passed |
+| 2 | Claude MCP smoke | `20261222-093001-claude-mcp-check-phase-2-32b9` | Not verified, same reason |
 
 The Claude MCP smoke stops before Claude Code contacts RunBay: Claude Code 2.1.353
 reports `Not checked (folder not trusted; run claude here)` for the new project folder

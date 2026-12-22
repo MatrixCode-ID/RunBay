@@ -124,6 +124,9 @@ impl Controller {
         let (i, c) = retention_controls(r.custom);
         g.set_retention_custom(i);
         g.set_count_custom(c.into());
+        let (i, c) = retention_controls(r.pipeline);
+        g.set_retention_pipeline(i);
+        g.set_count_pipeline(c.into());
         g.set_auto_update(s.auto_update);
         g.set_mcp_index(match s.mcp_access {
             McpAccess::Off => 0,
@@ -186,6 +189,9 @@ impl Controller {
         }
         if let Ok(v) = parse_retention(g.get_retention_custom(), &g.get_count_custom()) {
             r.custom = v;
+        }
+        if let Ok(v) = parse_retention(g.get_retention_pipeline(), &g.get_count_pipeline()) {
+            r.pipeline = v;
         }
         s.auto_update = g.get_auto_update();
         s.mcp_access = match g.get_mcp_index() {

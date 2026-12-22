@@ -1544,3 +1544,143 @@ fn pipeline_confirmation_lists_every_stage_and_script() {
         assert!(message.contains(part), "{part}\n{message}");
     }
 }
+
+#[test]
+fn saved_pipelines_are_created_changed_run_and_removed_on_both_lifecycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "unrestricted");
+    let mut handshake = Client::connect(&data);
+    let mut modern = Client::start(&data);
+    let meta = modern_meta("Modern Agent");
+    for lifecycle in ["initialize", "inline"] {
+        let mut call = |tool: &str, args: Value| {
+            if lifecycle == "initialize" {
+                handshake.call(tool, args)
+            } else {
+                modern.call_with_meta(tool, args, Some(meta.clone()))
+            }
+        };
+        let app = lifecycle;
+        let steps = data.join(format!("apps/{app}/actions/release.steps"));
+        assert!(!call("create_app", json!({"name":app})).0);
+        assert!(
+            !call(
+                "set_action",
+                json!({"app_id":app,"action_id":"build","script":"Write-Output 'built'"})
+            )
+            .0
+        );
+        let stages = json!([
+            {"id":"build","action_id":"build"},
+            {"parallel":[
+                {"id":"lint","name":"Lint","script":"Write-Output 'lint'"},
+                {"id":"count","name":"Count","script":"Write-Output 'count'","always":true}
+            ],"fail_fast":true},
+            {"id":"report","name":"Report","script":"Write-Output $env:LEVEL","timeout_seconds":60}
+        ]);
+        let (error, created) = call(
+            "set_action",
+            json!({"app_id":app,"kind":"pipeline","name":"Release","env":{"LEVEL":"saved"},"stages":stages}),
+        );
+        assert!(!error, "{lifecycle}: {created}");
+        assert_eq!(created["action"]["id"], "release");
+        assert_eq!(created["action"]["stages"], stages);
+        assert_eq!(std::fs::read_dir(&steps).unwrap().count(), 3);
+
+        // The definition that is read back can be sent again.
+        let find = |value: &Value| {
+            let actions = value.as_array().unwrap();
+            actions.iter().find(|a| a["id"] == "release").unwrap()["stages"].clone()
+        };
+        let (_, read) = call("get_app", json!({"app_id":app}));
+        assert_eq!(find(&read["actions"]), stages);
+        let (_, listed) = call("list_apps", json!({}));
+        let listed = listed["apps"].as_array().unwrap();
+        let listed = listed.iter().find(|a| a["id"] == app).unwrap();
+        assert_eq!(
+            find(&listed["actions"])[2],
+            json!({"id":"report","name":"Report","timeout_seconds":60})
+        );
+
+        let (error, run) = call(
+            "run_action",
+            json!({"app_id":app,"action_id":"release","wait":true}),
+        );
+        assert!(!error && run["status"] == "success", "{run}");
+        assert_eq!(run["steps"].as_array().unwrap().len(), 4);
+        assert!(run["tail"].as_array().unwrap().contains(&json!("saved")));
+
+        // New stages replace the old ones and their scripts.
+        let (error, message) = call(
+            "set_action",
+            json!({"app_id":app,"action_id":"release","stages":[{"action_id":"release"}]}),
+        );
+        assert!(error && message.as_str().unwrap().contains("do not nest"));
+        for invalid in [
+            json!({"app_id":app,"action_id":"release","script":"exit"}),
+            json!({"app_id":app,"action_id":"build","stages":stages}),
+            json!({"app_id":app,"kind":"pipeline","name":"Empty"}),
+        ] {
+            assert!(call("set_action", invalid.clone()).0, "{invalid}");
+        }
+        assert_eq!(std::fs::read_dir(&steps).unwrap().count(), 3);
+        let shorter = json!([stages[0], stages[2]]);
+        let (error, changed) = call(
+            "set_action",
+            json!({"app_id":app,"action_id":"release","stages":shorter}),
+        );
+        assert!(!error, "{changed}");
+        assert_eq!(std::fs::read_dir(&steps).unwrap().count(), 1);
+        assert!(steps.join("report.ps1").exists());
+
+        // Removing a referenced action is allowed; the pipeline then names what is missing.
+        assert!(!call("delete_action", json!({"app_id":app,"action_id":"build"})).0);
+        let (error, message) = call("run_action", json!({"app_id":app,"action_id":"release"}));
+        assert!(error && message.as_str().unwrap().contains("no action \"build\""));
+        assert!(!call("delete_action", json!({"app_id":app,"action_id":"release"})).0);
+        assert!(!steps.exists());
+    }
+}
+
+#[test]
+fn saved_pipeline_confirmations_show_stages_and_dependents() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    assert!(!client.call("create_app", json!({"name":"Owner"})).0);
+    let stages = json!([{"action_id":"build-run"},{"name":"Pack","script":"Write-Output 'pack'"}]);
+    let release =
+        json!({"app_id":"owner","kind":"pipeline","name":"Release","stages":stages.clone()});
+    assert!(!client.call("set_action", release).0);
+    drop(client);
+    drop(instance);
+    let _instance = Instance::start(&data, "askFirst");
+    let mut client = Client::connect(&data);
+    for (tool, arguments, expected) in [
+        (
+            "set_action",
+            json!({"app_id":"owner","action_id":"release","stages":stages}),
+            [
+                "Change the pipeline Owner › Release (stages)",
+                "Write-Output 'pack'",
+            ],
+        ),
+        (
+            "delete_action",
+            json!({"app_id":"owner","action_id":"build"}),
+            [
+                "Remove Owner › Build",
+                "These pipelines use it and stop working: Release",
+            ],
+        ),
+    ] {
+        let (error, message) = client.call(tool, arguments);
+        let message = message.as_str().unwrap();
+        assert!(error, "{message}");
+        for part in expected {
+            assert!(message.contains(part), "{part}\n{message}");
+        }
+    }
+}
