@@ -45,6 +45,11 @@ and stores the output of every run.
 - **App** — an application registered in RunBay to be built/run.
 - **Action** — a command belonging to an app, backed by a PowerShell script.
 - **Run** — one execution of an action; has output, exit code, duration, and status.
+- **Pipeline** — an action that runs other actions and inline scripts as one run. It
+  belongs to one **owner app**, whose history keeps the run.
+- **Stage** — an entry in the ordered list of a pipeline: one step, or a parallel
+  group of steps.
+- **Step** — a reference to an action (of any app in the profile) or an inline script.
 - **Profile** — a Windows user’s local registration of one independent RunBay
   data folder. The registration has a stable ID, name, and optional description.
 - **Data folder** — the portable apps, scripts, icons, groups, action defaults,
@@ -67,10 +72,15 @@ and stores the output of every run.
       actions/
         <action-id>.ps1
         <action-id>.icon.<png|ico|svg>
+        <pipeline-id>.steps/
+          <step-id>.ps1       # inline scripts of a pipeline
+      pipeline-runs/
+        <run-id>/             # shared by the steps, only while the pipeline runs
       history/
         index.jsonl
         <yyyy-MM>/
           <run-id>.log
+          <run-id>.steps.json # steps of a pipeline run
 %LOCALAPPDATA%/RunBay/
   meta/
     runbay.log
@@ -157,15 +167,16 @@ parent links. Invalid app definitions appear as error cards.
 | --- | --- |
 | `description` | Optional plain text on apps and executable actions. Blank text is unset and omitted from saved JSON. Line breaks are preserved. |
 | `shell` | `auto` (pwsh → powershell), `pwsh`, `powershell` |
-| `kind` | `build`, `run`, `buildRun`, `custom` |
+| `kind` | `build`, `run`, `buildRun`, `custom`, `pipeline` |
+| `stages` | Ordered stages of a pipeline (below). Omitted for other kinds. |
 | `type` | `action` (default), `folder`, or `separator`. Only actions have a `kind`. |
 | `path` | Parent path for actions and separators, full path for folders. Defaults to `/`. |
 | `index` | Sibling order. Missing values use the file position multiplied by 10. |
 | `visible` | Show the action on the card. Defaults to true. Folders summarize descendant visibility and retain their own flag when empty. |
 | `childProcesses` | `wait` (default), `terminate`, or `keep` (§5.1). |
 | `persistent` | Custom action uses the steady Run indicator when true. Defaults to false. |
-| `singleUse` | A hidden Custom action created by MCP `run_once`. Defaults to false. |
-| `icon` on an action | Optional Material Symbol: `build`, `play_arrow`, `rocket_launch`, `terminal`, `refresh`, `folder`, `folder_open`, `description`, `settings`, `desktop_windows`, `bubble_chart`, `code`, `integration_instructions`, `code_blocks`, `data_object` (generic editor/IDE symbols for actions such as opening a project in an IDE; brand logos are not bundled). Missing/null uses the action kind's default. Independent of the app image. |
+| `singleUse` | A hidden Custom or Pipeline action created by MCP `run_once` or `run_pipeline`. Defaults to false. |
+| `icon` on an action | Optional Material Symbol: `build`, `play_arrow`, `rocket_launch`, `terminal`, `refresh`, `folder`, `folder_open`, `description`, `settings`, `desktop_windows`, `bubble_chart`, `code`, `integration_instructions`, `code_blocks`, `data_object`, `account_tree` (generic editor/IDE symbols for actions such as opening a project in an IDE; brand logos are not bundled). Missing/null uses the action kind's default. Independent of the app image. |
 | `iconFile` on an action | Optional user-chosen image (png/ico/svg) stored as `actions/<action-id>.icon.<ext>` in the app folder. It replaces `icon` on every action button and menu, keeps its own colors, and is deleted with the action. Brand logos are never bundled; users pick their own (e.g. an editor logo). |
 | `whenRunning` | `ask`, `reject`, `restart`, `parallel` |
 | `retention.mode` | `off`, `last` (with `count`), `forever` |
@@ -196,8 +207,45 @@ parent links. Invalid app definitions appear as error cards.
   values are repaired within the affected group and saved. A later app reorder
   takes precedence. Recoverable startup errors are logged.
 - A single-use action starts at the root and is hidden. It has no custom image.
-  RunBay removes its definition and script after that run, and removes stale
+  RunBay removes its definition and scripts after that run, and removes stale
   single-use actions during startup cleanup.
+
+A pipeline has no script, working directory, `childProcesses`, or `persistent` of its
+own. Its `env` applies to every step. A stage is a step, or a group with `parallel` and
+an optional `failFast` (default false):
+
+```json
+{
+  "id": "verify",
+  "name": "Verify",
+  "kind": "pipeline",
+  "stages": [
+    { "id": "build", "action": "build" },
+    { "parallel": [
+        { "id": "test", "action": "test", "timeoutSeconds": 600 },
+        { "id": "lint", "name": "Lint", "script": "actions/verify.steps/lint.ps1" }
+      ], "failFast": true },
+    { "id": "restart", "app": "my-service", "action": "run", "continueOnError": true },
+    { "id": "report", "name": "Report", "script": "actions/verify.steps/report.ps1", "always": true }
+  ]
+}
+```
+
+| Step field | Values |
+| --- | --- |
+| `id` | Slug, unique in the pipeline. |
+| `name` | Display name. Defaults to the referenced action's name; required for an inline script. |
+| `action` / `app` | Referenced Build, Run, Build + Run, or Custom action, and its app (the owner app when omitted). |
+| `script` | Inline script, instead of `action`. It runs in the owner app. |
+| `continueOnError` | A failure of the step does not fail the pipeline. |
+| `always` | Run the step even after an earlier failure or timeout, but not after Stop. |
+| `timeoutSeconds` | Terminates and fails the step after this time. |
+| `workingDirectory` / `env` | Override the values of the step's target and, for `env`, of the pipeline. |
+
+- A pipeline has at most 64 steps, and a group at most 16. Groups and pipelines do not
+  nest, and a step cannot reference a single-use action.
+- A reference may point to an app or action that no longer exists: the definition still
+  loads, but the pipeline does not start.
 
 ### 4.2 `history/index.jsonl`
 
@@ -213,12 +261,17 @@ Single-use records carry `singleUse: true` and the `actionName` at launch.
 Action History labels and filters them by that name, even if a permanent
 action later uses the same ID.
 
+Pipeline records carry `pipeline: true`. The file `<run-id>.steps.json` next to the log
+lists the steps with id, name, group number, app, action, target, status, exit code,
+start, end, and the ranges of their lines in the log. It is written when the run ends
+and deleted with the log. A run that RunBay could not finish has no such file.
+
 A copied run whose ordinary action is absent from the destination carries
 `archived: true` and its action name. Retention keeps that snapshot independently
 of any action later added with the same ID.
 
-`status`: `running`, `success`, `failed`, `stopped`, `skipped` (the run part of a
-build+run cancelled because the build failed). On startup, `running` entries
+`status`: `running`, `success`, `failed`, `stopped`, `skipped` (a pipeline step that did
+not run; also reserved for the run part of a build+run whose build failed). On startup, `running` entries
 without a live process are changed to `stopped`.
 
 ### 4.3 Retention
@@ -242,6 +295,9 @@ build and run sections in order, with section markers). When the build fails, th
 run part is skipped: the record gets status `failed` with the build's exit code,
 and the log shows a "Run skipped" marker. The `skipped` status is reserved for a
 future separate record of the skipped part.
+
+A pipeline is recorded as one run of the pipeline action in the owner app. The history
+and last-run status of the actions its steps reference do not change.
 
 ## 5. Running actions
 
@@ -298,6 +354,10 @@ Checked when an action is triggered while the same app still has an active run:
 | `parallel` | Starts immediately alongside the active runs |
 
 Different apps may always run in parallel.
+
+A pipeline (§5.5) applies its rule to all apps it involves: active runs of any of them count,
+and nothing starts when one refuses. A referenced action whose own rule is `reject` still
+rejects when its app is busy. `if_running` applies to every involved app.
 
 If the user starts an action while an agent-started run is active in the same
 app, RunBay shows a warning with **Stop and run**, **Run in parallel**, and
@@ -387,6 +447,38 @@ The floating icon uses the same aggregate distinction (active > failed > success
 with busy work taking precedence over Run lamps). The tray uses static badges:
 blue for busy Build/Custom work and green for active Run steps. Merely keeping an
 application running does not schedule spinner redraws.
+
+### 5.5 Pipelines
+
+- Before anything starts, every step is resolved. A missing app, action, or script, a
+  single-use action, or another pipeline fails the start with a message that names the
+  step.
+- Stages run in order; the steps of a parallel group run at the same time. Every step has
+  its own Job Object.
+- A step that references an action uses that app's shell, working directory, and
+  environment, the action's own values, the pipeline's `env`, and then the step's
+  overrides, later values winning. It also uses the action's child-process policy. A
+  Build + Run step runs build and then run as one step. An inline script behaves like a
+  new Custom action of the owner app.
+- The first failing step without `continueOnError` fails the pipeline. The steps after it
+  are skipped except those with `always`. In a group, the other steps finish unless
+  `failFast` is set, which stops them (except `always` steps) with the status `stopped`.
+- The run ends with `success` when no such step failed, else with `failed` and the exit
+  code of the first one. A step that timed out has no exit code. **Stop** ends every
+  running step, skips the rest including `always` steps, and gives `stopped`.
+- Added environment variables: `RUNBAY_PIPELINE_DIR` (a folder shared by the steps and
+  deleted when the run ends), `RUNBAY_STEP_ID`, `RUNBAY_STEP_INDEX` (from 1),
+  `RUNBAY_STEP_COUNT`, `RUNBAY_PIPELINE_STATUS` (`success` or `failed` so far),
+  `RUNBAY_PREVIOUS_STEP_STATUS`, and `RUNBAY_PREVIOUS_STEP_EXIT_CODE`. The last two
+  describe the stage before: for a group, its first failure or `success` with 0. They are
+  empty for the first stage. `RUNBAY_RUN_ID` is the pipeline run in every step; the app
+  and action variables are those of the step's target.
+- The output has the marker `── <name> ──` before a step and `── parallel: <names> ──`
+  before a group. Lines of steps in a group arrive live with the prefix `[<name>] `.
+  Skipped and timed-out steps write a marker line.
+- A running pipeline shows the spinner. It counts as an active run of the owner app and
+  of every app its steps use, for its whole duration, so Stop on any of their cards stops
+  it.
 
 ## 6. Display modes
 
@@ -1168,8 +1260,8 @@ a call was denied.
 
 Profile-scoped app, action, icon, history, output, run, and settings tools accept
 optional `profile_id`. Omission captures the active profile when the request is
-accepted. Explicit IDs can read and edit inactive folders. `run_action` and
-`run_once` require explicit activation before running in another profile.
+accepted. Explicit IDs can read and edit inactive folders. `run_action`, `run_once`,
+and `run_pipeline` require explicit activation before running in another profile.
 Run lookup and waits retain the original profile context. `get_settings`
 returns effective preferences with the profile ID. `update_settings` saves each
 field to its global or profile owner. MCP access is editable only in the GUI.
@@ -1199,8 +1291,8 @@ Read-only (never need confirmation):
 | `list_apps` | Apps with id, name, description, group, order, last run status, and their actions with descriptions |
 | `get_app` | One app with all settings, actions, and script contents |
 | `list_runs` | Run history, filterable by app, action, status, and source; newest first, with `limit` |
-| `get_run` | Status, exit code, start/end, source, and log path of one run |
-| `read_output` | Output of a run (live while running): `tail` lines, or `offset` + `limit` lines |
+| `get_run` | Status, exit code, start/end, source, and log path of one run; `steps` of a pipeline |
+| `read_output` | Output of a run (live while running): `tail` lines, or `offset` + `limit` lines. `step` returns only the lines of one pipeline step, and offsets then count within it |
 | `get_settings` | RunBay settings |
 
 Run (confirmation in *Ask first*):
@@ -1208,6 +1300,7 @@ Run (confirmation in *Ask first*):
 | Tool | Purpose |
 | --- | --- |
 | `run_action` | Start an action. `wait` (default `false`): `true` waits for the run to end, up to `timeout_seconds` (default 600), and returns status, exit code, duration, and the last `tail` lines (default 200); `false` returns the `run_id` at once. When the run outlives the timeout it keeps running and the result says so. |
+| `run_pipeline` | Create and immediately run a hidden single-use pipeline from `app_id`, `name`, and `stages`, with an optional `env`. A step takes `action_id` (with `app_id` for another app) or `script` with `name`, plus `id`, `continue_on_error`, `always`, `timeout_seconds`, `working_directory`, and `env`. A group is `{parallel: [steps], fail_fast}`. Step ids are generated from the name when omitted. The conflict rule comes from Action defaults. `wait`, `timeout_seconds`, `tail`, and `if_running` work as in `run_action`. |
 | `run_once` | Create and immediately run a hidden single-use action from `app_id`, `name`, and `script`. Optional `working_directory` and `env` are inherited when omitted. The conflict rule comes from Action defaults. `wait`, `timeout_seconds`, `tail`, and `if_running` work as in `run_action`. |
 | `wait_run` | Wait for a started run, with the same result as `run_action` with `wait: true`. Waiting changes nothing, so it is never confirmed |
 | `stop_run` | Stop a run (whole process tree) |
@@ -1226,7 +1319,13 @@ failures are tool results with `isError: true` and a message for the agent.
 In *Ask first*, one confirmation shows the `run_once` script and covers launch.
 A rejected start discards the temporary action and script. Finished runs retain
 their history and output. `list_apps` and `get_app` expose `singleUse` on actions.
-`get_run` and `list_runs` expose `singleUse` and `actionName`.
+`get_run` and `list_runs` expose `singleUse`, `pipeline`, and `actionName`.
+
+The confirmation of `run_pipeline` lists every stage with its target, options, and
+inline scripts, and covers the whole call. The results of `run_pipeline`, `wait_run`,
+`stop_run`, and `get_run` include `pipeline: true` and `steps`: id, name, group, app,
+action, status (`pending`, `running`, `success`, `failed`, `stopped`, `skipped`), exit
+code, start, and end.
 
 Edit apps (confirmation in *Ask first*):
 

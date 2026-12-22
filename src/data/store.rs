@@ -10,6 +10,7 @@ use super::atomic::{read_json, write_atomic, write_json};
 use super::history::History;
 use super::ids::{is_slug, unique_slug};
 use super::model::{ActionKind, AppDef, DataLocation, Group, Groups, Settings, WindowState};
+use super::pipeline;
 
 /// An app folder as loaded from disk: either a valid definition or an error message.
 #[derive(Debug, Clone)]
@@ -93,6 +94,9 @@ impl Store {
                 && error.kind() != std::io::ErrorKind::NotFound
             {
                 log::warn!("cannot remove temporary script {}: {error}", path.display());
+            }
+            if action.kind == ActionKind::Pipeline {
+                self.remove_step_scripts(&app.id, &action.id);
             }
         }
         *app = updated;
@@ -579,8 +583,10 @@ impl Store {
         let action = app
             .action_mut(action_id)
             .with_context(|| format!("unknown action \"{action_id}\""))?;
-        if action.kind == ActionKind::BuildRun {
-            bail!("the Build + Run action has no script of its own");
+        match action.kind {
+            ActionKind::BuildRun => bail!("the Build + Run action has no script of its own"),
+            ActionKind::Pipeline => bail!("a pipeline has no script of its own"),
+            _ => {}
         }
         let relative = format!("actions/{action_id}.ps1");
         let path = app_dir.join(&relative);
@@ -588,13 +594,135 @@ impl Store {
             let _ = fs::remove_file(&path);
             action.script = None;
         } else {
-            // UTF-8 with BOM so Windows PowerShell 5.1 reads non-ASCII text correctly.
-            let mut bytes = b"\xEF\xBB\xBF".to_vec();
-            bytes.extend_from_slice(script.as_bytes());
-            write_atomic(&path, &bytes)?;
+            write_atomic(&path, &script_bytes(script))?;
             action.script = Some(relative);
         }
         Ok(())
+    }
+
+    /// Absolute path of a pipeline step's inline script, if the step has one.
+    pub fn step_script_path(
+        &self,
+        app: &AppDef,
+        pipeline_id: &str,
+        step_id: &str,
+    ) -> Option<PathBuf> {
+        let step = app.action(pipeline_id)?.step(step_id)?;
+        step.script
+            .as_ref()
+            .map(|script| self.app_dir(&app.id).join(script))
+    }
+
+    /// Reads the inline script of a pipeline step; empty when it has none.
+    pub fn read_step_script(&self, app: &AppDef, pipeline_id: &str, step_id: &str) -> String {
+        self.step_script_path(app, pipeline_id, step_id)
+            .and_then(|path| fs::read_to_string(path).ok())
+            .map(|text| text.trim_start_matches('\u{feff}').to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Writes the inline script of a pipeline step and records its path in the step. The
+    /// caller saves `app` afterwards.
+    pub fn write_step_script(
+        &self,
+        app: &mut AppDef,
+        pipeline_id: &str,
+        step_id: &str,
+        script: &str,
+    ) -> Result<()> {
+        if !is_slug(pipeline_id) || !is_slug(step_id) {
+            bail!("invalid pipeline step \"{pipeline_id}/{step_id}\"");
+        }
+        if script.trim().is_empty() {
+            bail!("the script of step \"{step_id}\" is empty");
+        }
+        let app_dir = self.app_dir(&app.id);
+        let step = app
+            .action_mut(pipeline_id)
+            .and_then(|action| action.step_mut(step_id))
+            .with_context(|| format!("unknown pipeline step \"{pipeline_id}/{step_id}\""))?;
+        let relative = pipeline::step_script(pipeline_id, step_id);
+        write_atomic(&app_dir.join(&relative), &script_bytes(script))?;
+        step.script = Some(relative);
+        Ok(())
+    }
+
+    /// Deletes the inline scripts that no step of the pipeline uses any more. Call it after
+    /// `app` was saved, so a failed save never loses a script.
+    pub fn prune_step_scripts(&self, app: &AppDef, pipeline_id: &str) {
+        let app_dir = self.app_dir(&app.id);
+        let folder = app_dir.join(pipeline::steps_folder(pipeline_id));
+        let used: Vec<PathBuf> = app
+            .action(pipeline_id)
+            .into_iter()
+            .flat_map(|action| action.pipeline_steps())
+            .filter_map(|step| step.script.as_ref())
+            .map(|script| app_dir.join(script))
+            .collect();
+        if used.is_empty() {
+            self.remove_step_scripts(&app.id, pipeline_id);
+            return;
+        }
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if !used
+                .iter()
+                .any(|path| path.file_name() == Some(entry.file_name().as_os_str()))
+                && let Err(error) = fs::remove_file(entry.path())
+            {
+                log::warn!("cannot remove {}: {error}", entry.path().display());
+            }
+        }
+    }
+
+    /// Deletes every inline script of a pipeline.
+    pub fn remove_step_scripts(&self, app_id: &str, pipeline_id: &str) {
+        if !is_slug(app_id) || !is_slug(pipeline_id) {
+            return;
+        }
+        remove_folder(
+            &self
+                .app_dir(app_id)
+                .join(pipeline::steps_folder(pipeline_id)),
+        );
+    }
+
+    fn pipeline_runs(&self, app_id: &str) -> PathBuf {
+        self.app_dir(app_id).join("pipeline-runs")
+    }
+
+    /// Creates the folder shared by the steps of one pipeline run.
+    pub(crate) fn create_pipeline_folder(&self, app_id: &str, run_id: &str) -> Result<PathBuf> {
+        let folder = self.pipeline_runs(app_id).join(run_id);
+        fs::create_dir_all(&folder)
+            .with_context(|| format!("cannot create the pipeline folder {}", folder.display()))?;
+        Ok(folder)
+    }
+
+    /// Deletes the folders of pipeline runs that are not `live`.
+    pub(crate) fn remove_pipeline_folders(&self, app_id: &str, live: &dyn Fn(&str) -> bool) {
+        let runs = self.pipeline_runs(app_id);
+        for entry in fs::read_dir(&runs).into_iter().flatten().flatten() {
+            if !live(&entry.file_name().to_string_lossy()) {
+                remove_folder(&entry.path());
+            }
+        }
+        // Fails (and is ignored) while another run still has its folder.
+        let _ = fs::remove_dir(&runs);
+    }
+}
+
+/// UTF-8 with BOM so Windows PowerShell 5.1 reads non-ASCII text correctly.
+fn script_bytes(script: &str) -> Vec<u8> {
+    let mut bytes = b"\xEF\xBB\xBF".to_vec();
+    bytes.extend_from_slice(script.trim_start_matches('\u{feff}').as_bytes());
+    bytes
+}
+
+fn remove_folder(folder: &Path) {
+    if let Err(error) = fs::remove_dir_all(folder)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("cannot remove {}: {error}", folder.display());
     }
 }
 
@@ -718,6 +846,66 @@ mod tests {
         assert!(store.write_script(&mut app, "build-run", "x").is_err());
         store.write_script(&mut app, "build", "  ").unwrap();
         assert!(app.action("build").unwrap().script.is_none());
+    }
+
+    #[test]
+    fn pipeline_step_scripts_follow_their_steps() {
+        use crate::data::{ActionDef, Stage, Step};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let settings = Settings::default();
+        let mut app = store.create_app("A", &settings).unwrap();
+        let mut action = ActionDef::new(ActionKind::Pipeline, &settings);
+        action.single_use = true;
+        action.position.visible = false;
+        action.stages = ["one", "two"]
+            .map(|id| {
+                Stage::Step(Step {
+                    id: id.into(),
+                    name: Some(id.into()),
+                    ..Step::default()
+                })
+            })
+            .into();
+        app.actions.items.push(action);
+        assert!(store.save_app(&app).is_err(), "steps need a target");
+        assert!(store.write_script(&mut app, "pipeline", "x").is_err());
+        assert!(
+            store
+                .write_step_script(&mut app, "pipeline", "one", " ")
+                .is_err()
+        );
+        for id in ["one", "two"] {
+            store
+                .write_step_script(&mut app, "pipeline", id, "Write-Output 'ü'")
+                .unwrap();
+        }
+        store.save_app(&app).unwrap();
+        assert_eq!(
+            store.read_step_script(&app, "pipeline", "two"),
+            "Write-Output 'ü'"
+        );
+        let path = |id: &str| {
+            store
+                .app_dir("a")
+                .join(format!("actions/pipeline.steps/{id}.ps1"))
+        };
+        assert!(fs::read(path("one")).unwrap().starts_with(b"\xEF\xBB\xBF"));
+        app.action_mut("pipeline").unwrap().stages.pop();
+        store.save_app(&app).unwrap();
+        store.prune_step_scripts(&app, "pipeline");
+        assert!(path("one").exists() && !path("two").exists());
+        store.remove_single_use(&mut app, None).unwrap();
+        assert!(app.action("pipeline").is_none());
+        assert!(!store.app_dir("a").join("actions/pipeline.steps").exists());
+
+        let live = store.create_pipeline_folder("a", "live").unwrap();
+        let stale = store.create_pipeline_folder("a", "stale").unwrap();
+        fs::write(stale.join("file.txt"), "x").unwrap();
+        store.remove_pipeline_folders("a", &|id| id == "live");
+        assert!(live.exists() && !stale.exists());
+        store.remove_pipeline_folders("a", &|_| false);
+        assert!(!store.app_dir("a").join("pipeline-runs").exists());
     }
 
     #[test]

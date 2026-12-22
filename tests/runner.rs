@@ -6,8 +6,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use runbay::data::{
-    ActionDef, ActionKind, AppDef, ChildProcesses, Retention, RunStatus, Settings, Shell, Store,
-    WhenRunning,
+    ActionDef, ActionKind, AppDef, ChildProcesses, History, ParallelGroup, Retention, RunStatus,
+    Settings, Shell, Stage, Step, Store, WhenRunning,
 };
 use runbay::runner::{Run, RunManager, RunRequest, StartOutcome};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -249,6 +249,7 @@ fn startup_removes_single_use_actions_and_retains_stopped_history() {
     history
         .append(&runbay::data::RunRecord {
             archived: false,
+            pipeline: false,
             run_id: "interrupted".into(),
             action_id: "custom".into(),
             start,
@@ -698,6 +699,7 @@ fn events_are_delivered() {
         let name = match e {
             runbay::runner::RunEvent::Started(_) => "started",
             runbay::runner::RunEvent::PhaseChanged(_) => "phase-changed",
+            runbay::runner::RunEvent::StepChanged(_) => "step-changed",
             runbay::runner::RunEvent::Output { .. } => "output",
             runbay::runner::RunEvent::Finished(_) => "finished",
         };
@@ -714,4 +716,511 @@ fn events_are_delivered() {
     assert_eq!(events.first(), Some(&"started"));
     assert!(events.contains(&"output"));
     assert_eq!(events.last(), Some(&"finished"));
+}
+
+/// A step that runs an action of the owner app, or of another app as `app/action`.
+fn action_step(id: &str, target: &str) -> Step {
+    let (app, action) = match target.split_once('/') {
+        Some((app, action)) => (Some(app.to_string()), action),
+        None => (None, target),
+    };
+    Step {
+        id: id.into(),
+        app,
+        action: Some(action.into()),
+        ..Step::default()
+    }
+}
+
+/// An inline step; its script is written by [`Fixture::pipeline`].
+fn inline(id: &str, script: &str) -> Step {
+    Step {
+        id: id.into(),
+        name: Some(id.into()),
+        script: Some(script.into()),
+        ..Step::default()
+    }
+}
+
+fn parallel(fail_fast: bool, steps: impl IntoIterator<Item = Step>) -> Stage {
+    Stage::Parallel(ParallelGroup {
+        parallel: steps.into_iter().collect(),
+        fail_fast,
+    })
+}
+
+impl Fixture {
+    /// Saves a pipeline action; `script` of an inline step holds its text.
+    fn pipeline(&self, app: &mut AppDef, id: &str, stages: Vec<Stage>) {
+        let mut action = ActionDef {
+            id: id.into(),
+            name: id.into(),
+            stages,
+            ..ActionDef::new(ActionKind::Pipeline, &Settings::default())
+        };
+        action.position.index = Some(app.actions.next_index("/"));
+        let mut scripts = Vec::new();
+        for step in action.stages.iter_mut().flat_map(|s| s.steps_mut()) {
+            scripts.extend(step.script.take().map(|text| (step.id.clone(), text)));
+        }
+        app.actions.items.push(action);
+        for (step, text) in scripts {
+            self.store()
+                .write_step_script(app, id, &step, &text)
+                .unwrap();
+        }
+        self.store().save_app(app).unwrap();
+    }
+
+    fn run_pipeline(&self, app: &mut AppDef, stages: Vec<Stage>) -> Run {
+        self.pipeline(app, "chain", stages);
+        self.finish(app, "chain")
+    }
+}
+
+/// `id:status` of every step.
+fn statuses(run: &Run) -> Vec<String> {
+    run.info()
+        .steps
+        .iter()
+        .map(|step| format!("{}:{}", step.id, step.status_name()))
+        .collect()
+}
+
+#[test]
+fn pipeline_runs_actions_and_inline_steps_in_order() {
+    let f = Fixture::new();
+    let mut app = f.app(
+        "Order",
+        &[
+            ("build", "Write-Output 'building'"),
+            ("run", "Write-Output 'running'"),
+        ],
+    );
+    let run = f.run_pipeline(
+        &mut app,
+        vec![
+            Stage::Step(action_step("both", "build-run")),
+            Stage::Step(inline("check", "Write-Output 'checking'")),
+        ],
+    );
+    let info = run.info();
+    assert_eq!((info.status, info.exit_code), (RunStatus::Success, Some(0)));
+    assert_eq!(statuses(&run), ["both:success", "check:success"]);
+    assert_eq!(
+        texts(&run),
+        [
+            "── Build + Run ──",
+            "building",
+            "running",
+            "── check ──",
+            "checking"
+        ]
+    );
+    assert_eq!(info.steps[0].target, "Order › Build + Run");
+    assert_eq!(info.steps[1].target, "Inline script");
+    assert!(info.steps.iter().all(|step| step.group.is_none()));
+
+    let log = info.log_path.unwrap();
+    let steps = History::read_steps(&log);
+    assert_eq!(steps[0].lines, [[0, 3]]);
+    assert_eq!(steps[1].lines, [[3, 5]]);
+    assert_eq!(steps[1].exit_code, Some(0));
+    assert!(steps.iter().all(|s| s.start.is_some() && s.end.is_some()));
+    assert_eq!(
+        run.step_lines(2)
+            .1
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>(),
+        ["── check ──", "checking"]
+    );
+    let records = f.store().history(&app.id).read().unwrap();
+    assert!(records[0].pipeline);
+    assert!(!f.store().app_dir(&app.id).join("pipeline-runs").exists());
+}
+
+#[test]
+fn pipeline_stops_at_the_first_failure_but_runs_always_steps() {
+    let f = Fixture::new();
+    let mut app = f.app("Failure", &[]);
+    let run = f.run_pipeline(
+        &mut app,
+        vec![
+            Stage::Step(Step {
+                continue_on_error: true,
+                ..inline("tolerated", "exit 9")
+            }),
+            Stage::Step(inline("fails", "exit 3")),
+            Stage::Step(inline("skipped", "Write-Output 'never'")),
+            parallel(
+                false,
+                [
+                    inline("group-skipped", "Write-Output 'never'"),
+                    Step {
+                        always: true,
+                        ..inline("group-always", "Write-Output 'cleaned'")
+                    },
+                ],
+            ),
+            Stage::Step(Step {
+                always: true,
+                ..inline(
+                    "report",
+                    "Write-Output \"$env:RUNBAY_PIPELINE_STATUS/$env:RUNBAY_PREVIOUS_STEP_STATUS/$env:RUNBAY_PREVIOUS_STEP_EXIT_CODE\"",
+                )
+            }),
+        ],
+    );
+    let info = run.info();
+    assert_eq!((info.status, info.exit_code), (RunStatus::Failed, Some(3)));
+    assert_eq!(
+        statuses(&run),
+        [
+            "tolerated:failed",
+            "fails:failed",
+            "skipped:skipped",
+            "group-skipped:skipped",
+            "group-always:success",
+            "report:success"
+        ]
+    );
+    let lines = texts(&run);
+    assert!(!lines.iter().any(|line| line.contains("never")));
+    for expected in [
+        "── skipped skipped: fails failed with exit code 3 ──",
+        "── parallel: group-always ──",
+        "[group-always] cleaned",
+        "failed/success/0",
+    ] {
+        assert!(lines.iter().any(|line| line == expected), "{lines:?}");
+    }
+    assert!(info.steps[2].start.is_none());
+    assert_eq!(info.steps[3].group, Some(1));
+}
+
+#[test]
+fn pipeline_groups_run_at_the_same_time() {
+    let f = Fixture::new();
+    let mut app = f.app("Parallel", &[]);
+    // Each step waits for the file of the other one, so a sequential run would fail.
+    let meet = |own: &str, other: &str| {
+        format!(
+            "New-Item \"$env:RUNBAY_PIPELINE_DIR\\{own}\" | Out-Null
+$end = (Get-Date).AddSeconds(30)
+while (-not (Test-Path \"$env:RUNBAY_PIPELINE_DIR\\{other}\")) {{
+    if ((Get-Date) -gt $end) {{ exit 1 }}
+    Start-Sleep -Milliseconds 50
+}}
+Write-Output 'met {other}'"
+        )
+    };
+    let run = f.run_pipeline(
+        &mut app,
+        vec![parallel(
+            false,
+            [inline("a", &meet("a", "b")), inline("b", &meet("b", "a"))],
+        )],
+    );
+    assert_eq!(run.info().status, RunStatus::Success, "{:?}", texts(&run));
+    let lines = texts(&run);
+    assert_eq!(lines[0], "── parallel: a, b ──");
+    assert!(lines.contains(&"[a] met b".to_string()));
+    assert!(lines.contains(&"[b] met a".to_string()));
+    let of_a = run.step_lines(1).1;
+    assert!(!of_a.is_empty() && of_a.iter().all(|line| line.text.starts_with("[a] ")));
+}
+
+#[test]
+fn pipeline_group_failure_respects_fail_fast() {
+    for fail_fast in [false, true] {
+        let f = Fixture::new();
+        let mut app = f.app("Group", &[]);
+        // The failing step waits until the other one is running.
+        let fails = "while (-not (Test-Path \"$env:RUNBAY_PIPELINE_DIR\\ready\")) { Start-Sleep -Milliseconds 50 }
+exit 4";
+        let slow = format!(
+            "New-Item \"$env:RUNBAY_PIPELINE_DIR\\ready\" | Out-Null
+Start-Sleep {}
+Write-Output 'slow done'",
+            if fail_fast { 60 } else { 2 }
+        );
+        let started = Instant::now();
+        let run = f.run_pipeline(
+            &mut app,
+            vec![
+                parallel(fail_fast, [inline("fails", fails), inline("slow", &slow)]),
+                Stage::Step(Step {
+                    always: true,
+                    ..inline(
+                        "after",
+                        "Write-Output \"$env:RUNBAY_PREVIOUS_STEP_STATUS/$env:RUNBAY_PREVIOUS_STEP_EXIT_CODE\"",
+                    )
+                }),
+            ],
+        );
+        let info = run.info();
+        assert_eq!((info.status, info.exit_code), (RunStatus::Failed, Some(4)));
+        let slow = if fail_fast {
+            "slow:stopped"
+        } else {
+            "slow:success"
+        };
+        assert_eq!(statuses(&run), ["fails:failed", slow, "after:success"]);
+        assert!(texts(&run).contains(&"failed/4".to_string()));
+        assert!(!fail_fast || started.elapsed() < Duration::from_secs(45));
+    }
+}
+
+#[test]
+fn pipeline_step_timeout_fails_and_ends_its_processes() {
+    let f = Fixture::new();
+    let mut app = f.app("Timeout", &[]);
+    let run = f.run_pipeline(
+        &mut app,
+        vec![
+            Stage::Step(Step {
+                timeout_seconds: Some(4),
+                ..inline(
+                    "slow",
+                    "$PID | Set-Content slow.pid; Write-Output 'waiting'; Start-Sleep 120",
+                )
+            }),
+            Stage::Step(inline("next", "Write-Output 'never'")),
+        ],
+    );
+    let info = run.info();
+    assert_eq!((info.status, info.exit_code), (RunStatus::Failed, None));
+    assert_eq!(statuses(&run), ["slow:failed", "next:skipped"]);
+    let lines = texts(&run);
+    assert!(lines.contains(&"── slow timed out after 4 s ──".to_string()));
+    assert!(lines.contains(&"── next skipped: slow failed ──".to_string()));
+    let pid = std::fs::read_to_string(f.work.join("slow.pid")).unwrap();
+    assert!(!process_alive(pid.trim().parse().unwrap()));
+}
+
+#[test]
+fn stopping_a_pipeline_ends_every_step_and_skips_the_rest() {
+    let f = Fixture::new();
+    let mut app = f.app("Stop", &[]);
+    let waits = |id: &str| inline(id, &format!("$PID | Set-Content {id}.pid; Start-Sleep 120"));
+    f.pipeline(
+        &mut app,
+        "chain",
+        vec![
+            parallel(false, [waits("one"), waits("two")]),
+            Stage::Step(Step {
+                always: true,
+                ..inline("always", "Write-Output 'never'")
+            }),
+        ],
+    );
+    let run = f.start(&app, "chain");
+    let pids = ["one", "two"].map(|id| wait_for_file(&f.work.join(format!("{id}.pid"))));
+    assert!(run.info().is_busy());
+    assert!(f.store().app_dir(&app.id).join("pipeline-runs").exists());
+    run.stop();
+    assert!(run.wait(Duration::from_secs(15)));
+    assert_eq!(run.info().status, RunStatus::Stopped);
+    assert_eq!(
+        statuses(&run),
+        ["one:stopped", "two:stopped", "always:skipped"]
+    );
+    assert!(texts(&run).contains(&"── always skipped: the pipeline was stopped ──".to_string()));
+    for pid in pids {
+        assert!(!process_alive(pid.trim().parse().unwrap()));
+    }
+    assert!(!f.store().app_dir(&app.id).join("pipeline-runs").exists());
+}
+
+#[test]
+fn pipeline_steps_combine_target_pipeline_and_step_settings() {
+    let f = Fixture::new();
+    let print = "Write-Output \"$((Get-Location).Path)|$env:FROM_APP|$env:FROM_ACTION|$env:SHARED|$env:RUNBAY_APP_ID/$env:RUNBAY_ACTION_ID|$env:RUNBAY_STEP_ID $env:RUNBAY_STEP_INDEX/$env:RUNBAY_STEP_COUNT|$env:RUNBAY_RUN_ID|$env:RUNBAY_PREVIOUS_STEP_STATUS\"";
+    let mut other = f.app("Other", &[("build", print)]);
+    let other_dir = f.work.join("other");
+    let override_dir = f.work.join("override");
+    for dir in [&other_dir, &override_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    other.working_directory = other_dir.to_string_lossy().into_owned();
+    other.env = [("FROM_APP", "app"), ("SHARED", "app")]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+    other.action_mut("build").unwrap().env = [("FROM_ACTION", "action"), ("SHARED", "action")]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+    f.store().save_app(&other).unwrap();
+    let mut app = f.app("Owner", &[]);
+    f.pipeline(
+        &mut app,
+        "chain",
+        vec![
+            Stage::Step(action_step("plain", "other/build")),
+            Stage::Step(Step {
+                working_directory: Some(override_dir.to_string_lossy().into_owned()),
+                env: [("SHARED".to_string(), "step".to_string())].into(),
+                ..action_step("changed", "other/build")
+            }),
+            Stage::Step(inline(
+                "write",
+                "Set-Content \"$env:RUNBAY_PIPELINE_DIR\\note\" 'from the first step'",
+            )),
+            Stage::Step(inline(
+                "read",
+                &format!("Get-Content \"$env:RUNBAY_PIPELINE_DIR\\note\"\n{print}"),
+            )),
+        ],
+    );
+    app.action_mut("chain").unwrap().env = [("SHARED".to_string(), "pipeline".to_string())].into();
+    f.store().save_app(&app).unwrap();
+    let run = f.finish(&app, "chain");
+    let id = run.id();
+    let lines = texts(&run);
+    let line = |dir: &Path, rest: &str| format!("{}|{rest}", dir.display());
+    for expected in [
+        line(
+            &other_dir,
+            &format!("app|action|pipeline|other/build|plain 1/4|{id}|"),
+        ),
+        line(
+            &override_dir,
+            &format!("app|action|step|other/build|changed 2/4|{id}|success"),
+        ),
+        "from the first step".to_string(),
+        line(
+            &f.work,
+            &format!("||pipeline|owner/chain|read 4/4|{id}|success"),
+        ),
+    ] {
+        assert!(lines.contains(&expected), "{expected}\n{lines:#?}");
+    }
+    // The run belongs to the owner only.
+    assert!(f.store().history("other").read().unwrap().is_empty());
+    assert_eq!(f.store().history("owner").read().unwrap().len(), 1);
+    assert!(f.manager.last_for_app("other").is_none());
+}
+
+#[test]
+fn pipeline_start_checks_every_involved_app() {
+    let f = Fixture::new();
+    let mut other = f.app(
+        "Other",
+        &[("build", "Write-Output 'ok'"), ("run", "Start-Sleep 60")],
+    );
+    let mut app = f.app("Owner", &[]);
+    f.pipeline(
+        &mut app,
+        "chain",
+        vec![
+            Stage::Step(inline("wait", "Start-Sleep 60")),
+            Stage::Step(action_step("build", "other/build")),
+        ],
+    );
+    let busy = f.start(&other, "run");
+    let request = RunRequest::ui(&app.id, "chain");
+    let StartOutcome::NeedsDecision { active } = f.manager.start(request.clone()).unwrap() else {
+        panic!("the pipeline must ask for the busy app");
+    };
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].app_id, "other");
+
+    other.action_mut("build").unwrap().when_running = WhenRunning::Reject;
+    f.store().save_app(&other).unwrap();
+    for decision in [None, Some(WhenRunning::Parallel)] {
+        let request = RunRequest {
+            decision,
+            ..request.clone()
+        };
+        assert!(matches!(
+            f.manager.start(request).unwrap(),
+            StartOutcome::Rejected { .. }
+        ));
+    }
+    assert_eq!(f.manager.active().len(), 1, "nothing was started");
+    busy.stop();
+    assert!(busy.wait(Duration::from_secs(15)));
+
+    // While it runs, the pipeline is an active run of both apps.
+    let run = f.start(&app, "chain");
+    for id in ["owner", "other"] {
+        assert_eq!(f.manager.active_for_app(id).len(), 1);
+    }
+    assert!(run.info().uses(&other, other.action("build").unwrap()));
+    assert!(!run.info().uses(&other, other.action("run").unwrap()));
+    assert!(matches!(
+        f.manager.start(RunRequest::ui("other", "run")).unwrap(),
+        StartOutcome::NeedsDecision { .. }
+    ));
+    run.stop();
+    assert!(run.wait(Duration::from_secs(15)));
+}
+
+#[test]
+fn pipeline_with_a_broken_step_does_not_start() {
+    let f = Fixture::new();
+    let mut app = f.app("Broken", &[("build", "Write-Output 'never'")]);
+    for (index, (target, message)) in [
+        ("missing/build", "there is no app \"missing\""),
+        ("gone", "has no action \"gone\""),
+        ("run", "has no script"),
+        ("build-run", "needs a Run script"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("chain-{index}");
+        f.pipeline(
+            &mut app,
+            &id,
+            vec![
+                Stage::Step(action_step("first", "build")),
+                Stage::Step(action_step("second", target)),
+            ],
+        );
+        let error = match f.manager.start(RunRequest::ui(&app.id, &id)) {
+            Err(error) => format!("{error:#}"),
+            Ok(_) => panic!("{target} started"),
+        };
+        assert!(
+            error.contains("step \"second\" cannot run") && error.contains(message),
+            "{error}"
+        );
+    }
+    f.pipeline(&mut app, "empty", Vec::new());
+    assert!(f.manager.start(RunRequest::ui(&app.id, "empty")).is_err());
+    assert!(f.manager.active().is_empty());
+    assert!(f.store().history(&app.id).read().unwrap().is_empty());
+}
+
+#[test]
+fn pipeline_step_changes_are_reported() {
+    let f = Fixture::new();
+    let mut app = f.app("Events", &[]);
+    f.pipeline(
+        &mut app,
+        "chain",
+        vec![
+            Stage::Step(inline("fails", "exit 1")),
+            Stage::Step(inline("rest", "exit 0")),
+        ],
+    );
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    f.manager.subscribe(move |event| {
+        if let runbay::runner::RunEvent::StepChanged(info) = event {
+            sink.lock().unwrap().push(
+                info.steps
+                    .iter()
+                    .map(|step| step.status_name())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+    });
+    f.finish(&app, "chain");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["running,pending", "failed,pending", "failed,skipped"]
+    );
 }

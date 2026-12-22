@@ -105,7 +105,8 @@ export global Icons {
     out property <image> system-theme: @image-url("icons/brightness_auto.svg");
     public pure function default-action-icon(kind: string) -> image {
         return kind == "build" ? Icons.build : kind == "run" ? Icons.play
-            : kind == "buildrun" ? Icons.rocket : Icons.terminal;
+            : kind == "buildrun" ? Icons.rocket
+            : kind == "pipeline" ? Icons.account-tree : Icons.terminal;
     }
     public pure function action-icon(name: string) -> image {
         return name == "build" ? Icons.build
@@ -121,7 +122,8 @@ export global Icons {
             : name == "code" ? Icons.code
             : name == "integration_instructions" ? Icons.ide
             : name == "code_blocks" ? Icons.code-blocks
-            : name == "data_object" ? Icons.data-object : Icons.terminal;
+            : name == "data_object" ? Icons.data-object
+            : name == "account_tree" ? Icons.account-tree : Icons.terminal;
     }
     out property <image> build: @image-url("icons/build.svg");
     out property <image> build-fill: @image-url("icons/build_fill1.svg");
@@ -159,6 +161,7 @@ export global Icons {
     out property <image> ide: @image-url("icons/integration_instructions.svg");
     out property <image> code-blocks: @image-url("icons/code_blocks.svg");
     out property <image> data-object: @image-url("icons/data_object.svg");
+    out property <image> account-tree: @image-url("icons/account_tree.svg");
     out property <image> chat: @image-url("icons/chat.svg");
     out property <image> chat-fill: @image-url("icons/chat_fill1.svg");
     out property <image> info: @image-url("icons/info.svg");

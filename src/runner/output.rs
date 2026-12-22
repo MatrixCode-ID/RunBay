@@ -159,13 +159,33 @@ impl<M: Copy> OutputBuffer<M> {
 
     /// Copies lines; `range` counts from the first line in memory and may reach beyond
     /// the last one.
-    pub(super) fn get(&self, range: Range<usize>) -> Vec<OutputLine> {
+    pub(super) fn get(&self, range: Range<usize>) -> Vec<OutputLine>
+    where
+        M: Into<u8>,
+    {
         let end = range.end.min(self.len);
         (range.start.min(end)..end)
             .filter_map(|index| self.line(index))
             .map(|line| OutputLine {
                 text: line.text.to_string(),
                 stderr: line.stderr,
+                step: line.meta.into(),
+            })
+            .collect()
+    }
+
+    /// Copies the lines in memory that belong to pipeline step `step`.
+    pub(super) fn get_step(&self, step: u8) -> Vec<OutputLine>
+    where
+        M: Into<u8>,
+    {
+        (0..self.len)
+            .filter_map(|index| self.line(index))
+            .filter(|line| line.meta.into() == step)
+            .map(|line| OutputLine {
+                text: line.text.to_string(),
+                stderr: line.stderr,
+                step,
             })
             .collect()
     }
@@ -192,16 +212,17 @@ mod tests {
                 _ => "x".repeat(index % 97),
             },
             stderr: index.is_multiple_of(3),
+            step: (index % 3) as u8,
         }
     }
 
     #[test]
     fn matches_a_plain_list_of_lines() {
         for limit in [1, 100, 255, 256, 257, 700, 5000] {
-            let mut buffer = OutputBuffer::<()>::new(limit);
+            let mut buffer = OutputBuffer::<u8>::new(limit);
             let mut plain: VecDeque<OutputLine> = VecDeque::new();
             for count in 1..=2000 {
-                buffer.push(&line(count).text, line(count).stderr, ());
+                buffer.push(&line(count).text, line(count).stderr, line(count).step);
                 plain.push_back(line(count));
                 if plain.len() > limit {
                     plain.pop_front();
@@ -214,6 +235,12 @@ mod tests {
                 if count % 83 == 0 || count == 2000 {
                     let expected: Vec<_> = plain.iter().cloned().collect();
                     assert_eq!(buffer.get(0..usize::MAX), expected);
+                    let of_step: Vec<_> = plain
+                        .iter()
+                        .filter(|line| line.step == 2)
+                        .cloned()
+                        .collect();
+                    assert_eq!(buffer.get_step(2), of_step);
                     for (from, length) in [(0, 1), (7, 300), (limit / 2, limit), (limit, 5)] {
                         let expected: Vec<_> =
                             plain.iter().skip(from).take(length).cloned().collect();
@@ -231,7 +258,7 @@ mod tests {
 
     #[test]
     fn an_empty_buffer_returns_no_lines() {
-        let mut buffer = OutputBuffer::<()>::new(100);
+        let mut buffer = OutputBuffer::<u8>::new(100);
         assert!(buffer.get(0..10).is_empty());
         buffer.finish();
         assert_eq!((buffer.first(), buffer.total()), (0, 0));

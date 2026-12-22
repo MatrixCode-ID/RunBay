@@ -17,7 +17,7 @@ use windows::core::HSTRING;
 
 use super::{CopySelection, Deletion, Profile, ProfileSettings, Store};
 use crate::data::atomic::{read_json, write_atomic};
-use crate::data::{ActionTree, Groups, LoadedApp};
+use crate::data::{ActionDef, ActionTree, Groups, History, LoadedApp, Stage};
 
 const REPARSE: u32 = FILE_ATTRIBUTE_REPARSE_POINT.0;
 
@@ -459,6 +459,12 @@ fn copy(source: &Store, target: &Store, pick: CopySelection) -> Result<()> {
             for file in [&action.script, &action.icon_file].into_iter().flatten() {
                 copy_file(&old, &new, Path::new(file))?;
             }
+            if !pick.scripts {
+                remove_inline_steps(action);
+            }
+            for script in action.pipeline_steps().filter_map(|s| s.script.as_ref()) {
+                copy_file(&old, &new, Path::new(script))?;
+            }
         }
         target.save_app(&app)?;
         if pick.history {
@@ -478,12 +484,27 @@ fn copy(source: &Store, target: &Store, pick: CopySelection) -> Result<()> {
                 }
                 if !record.log.is_empty() && history.log_path(record).try_exists()? {
                     copy_file(history.dir(), copied.dir(), Path::new(&record.log))?;
+                    let steps = History::steps_path(Path::new(&record.log));
+                    if record.pipeline && history.dir().join(&steps).try_exists()? {
+                        copy_file(history.dir(), copied.dir(), &steps)?;
+                    }
                 }
             }
             copied.write_all(&records)?;
         }
     }
     Ok(())
+}
+
+/// Drops the steps whose scripts are not copied, and groups left without steps.
+fn remove_inline_steps(action: &mut ActionDef) {
+    action.stages.retain_mut(|stage| match stage {
+        Stage::Step(step) => step.script.is_none(),
+        Stage::Parallel(group) => {
+            group.parallel.retain(|step| step.script.is_none());
+            !group.parallel.is_empty()
+        }
+    });
 }
 
 fn copy_file(source: &Path, target: &Path, relative: &Path) -> Result<()> {

@@ -315,6 +315,7 @@ mod tests {
             let line = OutputLine {
                 text: text.into(),
                 stderr: false,
+                step: 0,
             };
             selection.push(&line, Style::default(), text.chars().count());
         }

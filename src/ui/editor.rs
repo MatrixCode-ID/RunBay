@@ -58,12 +58,10 @@ fn draft_files(store: &crate::data::Store, id: &str) -> Result<DraftFiles> {
     let files = app
         .icon
         .iter()
-        .chain(
-            app.actions
-                .items
-                .iter()
-                .flat_map(|a| a.script.iter().chain(a.icon_file.iter())),
-        )
+        .chain(app.actions.items.iter().flat_map(|a| {
+            let steps = a.pipeline_steps().filter_map(|step| step.script.as_ref());
+            a.script.iter().chain(a.icon_file.iter()).chain(steps)
+        }))
         .map(|file| {
             let path = store.app_dir(id).join(file);
             let bytes = match std::fs::read(&path) {
@@ -125,7 +123,7 @@ impl Draft {
         action.position.index = Some(self.app.actions.next_index(&path));
         action.position.path = path;
         action.id = ids::unique_slug(&action.id, |id| self.app.action(id).is_some());
-        if kind != ActionKind::BuildRun {
+        if kind.has_script() {
             self.scripts.insert(action.id.clone(), String::new());
         }
         self.app.actions.items.push(action);
@@ -297,7 +295,7 @@ impl Controller {
             .actions
             .items
             .iter()
-            .filter(|a| a.kind != ActionKind::BuildRun)
+            .filter(|a| a.kind.has_script())
             .map(|a| {
                 let text = if is_new {
                     String::new()
@@ -427,8 +425,8 @@ impl Controller {
                 let image = self.draft_action_image(d, action);
                 let running = active
                     .iter()
-                    .filter(|run| run.info().action_id == id)
-                    .map(|run| run.info())
+                    .map(crate::runner::Run::info)
+                    .filter(|info| info.is_action(&d.app.id, id))
                     .collect::<Vec<_>>();
                 let saved = self.app(&d.app.id);
                 let enabled = saved
@@ -614,7 +612,7 @@ impl Controller {
         if !name.is_empty() {
             action.name = name;
         }
-        if action.kind != ActionKind::BuildRun {
+        if action.kind.has_script() {
             d.scripts
                 .insert(action.id.clone(), g.get_script().to_string());
         }
@@ -778,7 +776,7 @@ impl Controller {
                     && c.manager()
                         .active_for_app(&draft.app.id)
                         .iter()
-                        .any(|run| run.info().action_id == id)
+                        .any(|run| run.info().is_action(&draft.app.id, &id))
                 {
                     bail!("Stop the single-use action before removing it");
                 }
@@ -1097,10 +1095,12 @@ impl Controller {
             });
             for action in app.actions.items.iter().filter(|action| action.single_use) {
                 if draft.app.action(&action.id).is_none() {
-                    draft.scripts.insert(
-                        action.id.clone(),
-                        self.store().read_script(&app, &action.id),
-                    );
+                    if action.kind.has_script() {
+                        draft.scripts.insert(
+                            action.id.clone(),
+                            self.store().read_script(&app, &action.id),
+                        );
+                    }
                     draft.app.actions.items.push(action.clone());
                 }
             }
@@ -1260,12 +1260,11 @@ impl Controller {
         app.validate().map_err(anyhow::Error::msg)?;
         for old in &previous.actions.items {
             if app.action(&old.id).is_none()
-                && self.manager().active_for_app(&app.id).iter().any(|run| {
-                    let info = run.info();
-                    info.action_id == old.id
-                        || (info.kind == ActionKind::BuildRun
-                            && matches!(old.kind, ActionKind::Build | ActionKind::Run))
-                })
+                && self
+                    .manager()
+                    .active_for_app(&app.id)
+                    .iter()
+                    .any(|run| run.info().uses(&previous, old))
             {
                 bail!("stop {} before removing it", old.name);
             }

@@ -8,8 +8,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
-use super::atomic::write_atomic;
+use super::atomic::{read_json, write_atomic, write_json};
 use super::model::{AppDef, Retention};
+use super::pipeline::StepRecord;
 
 /// Status of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -23,7 +24,7 @@ pub enum RunStatus {
     Failed,
     /// Stopped by the user or an agent.
     Stopped,
-    /// Not run because the build of a build+run failed.
+    /// Not run because an earlier step failed or the run was stopped.
     Skipped,
 }
 
@@ -74,6 +75,9 @@ pub struct RunRecord {
     /// Records the action's temporary status even after its definition is removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_use: bool,
+    /// The run was a pipeline; its steps are stored next to the log.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pipeline: bool,
     /// Copied history for an action absent from the destination.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
@@ -132,6 +136,30 @@ impl History {
     /// Absolute path of a record's log.
     pub fn log_path(&self, record: &RunRecord) -> PathBuf {
         self.dir.join(&record.log)
+    }
+
+    /// The file with the steps of a pipeline run whose log is `log`
+    /// (`<run-id>.steps.json`).
+    pub fn steps_path(log: &Path) -> PathBuf {
+        log.with_extension("steps.json")
+    }
+
+    /// Stores the steps of a pipeline run next to its log.
+    pub fn write_steps(log: &Path, steps: &[StepRecord]) -> Result<()> {
+        write_json(&Self::steps_path(log), &steps)
+    }
+
+    /// Reads the steps of a pipeline run; empty when the file is missing or unreadable,
+    /// for example after RunBay ended during the run.
+    pub fn read_steps(log: &Path) -> Vec<StepRecord> {
+        let path = Self::steps_path(log);
+        if !path.exists() {
+            return Vec::new();
+        }
+        read_json(&path).unwrap_or_else(|error| {
+            log::warn!("{error:#}");
+            Vec::new()
+        })
     }
 
     /// Reads all records; unreadable lines are skipped. A missing index is empty.
@@ -292,11 +320,14 @@ impl History {
 
     fn remove_logs(&self, records: Vec<RunRecord>) {
         for record in records {
-            let path = self.log_path(&record);
-            if let Err(error) = fs::remove_file(&path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                log::warn!("cannot delete {}: {error}", path.display());
+            let log = self.log_path(&record);
+            let steps = record.pipeline.then(|| Self::steps_path(&log));
+            for path in std::iter::once(log).chain(steps) {
+                if let Err(error) = fs::remove_file(&path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("cannot delete {}: {error}", path.display());
+                }
             }
         }
         self.remove_empty_month_folders();
@@ -330,6 +361,7 @@ mod tests {
         let run_id = format!("20261024-10{minute:02}00-{action}-0000");
         RunRecord {
             archived: false,
+            pipeline: false,
             log: History::relative_log(&run_id, &start),
             run_id,
             action_id: action.into(),
@@ -431,6 +463,70 @@ mod tests {
         assert!(!history.log_path(&records[0]).exists());
         assert!(history.log_path(&records[1]).exists());
         assert!(!history.log_path(&records[3]).exists());
+    }
+
+    #[test]
+    fn pipeline_steps_are_stored_and_deleted_with_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::new(dir.path());
+        let mut app = AppDef::new("a", "A", &Settings::default());
+        app.action_mut("run").unwrap().retention = Retention::Last { count: 1 };
+        let mut records = vec![
+            record("run", 1, RunStatus::Success),
+            record("run", 2, RunStatus::Failed),
+        ];
+        assert!(
+            !serde_json::to_string(&records[0])
+                .unwrap()
+                .contains("pipeline")
+        );
+        for record in &mut records {
+            record.pipeline = true;
+        }
+        assert!(
+            serde_json::to_string(&records[0])
+                .unwrap()
+                .contains("\"pipeline\":true")
+        );
+        write_logs(&history, &records);
+        let steps = vec![
+            StepRecord {
+                id: "build".into(),
+                name: "Build".into(),
+                app_id: "a".into(),
+                action_id: Some("build".into()),
+                target: "A › Build".into(),
+                status: Some(RunStatus::Failed),
+                exit_code: Some(3),
+                start: Some(records[0].start),
+                end: Some(records[0].start),
+                lines: vec![[0, 4], [6, 7]],
+                ..StepRecord::default()
+            },
+            StepRecord {
+                id: "test".into(),
+                group: Some(1),
+                status: Some(RunStatus::Skipped),
+                ..StepRecord::default()
+            },
+        ];
+        for record in &records {
+            History::write_steps(&history.log_path(record), &steps).unwrap();
+        }
+        let log = history.log_path(&records[1]);
+        assert!(
+            log.with_file_name(format!("{}.steps.json", records[1].run_id))
+                .exists()
+        );
+        assert_eq!(History::read_steps(&log), steps);
+        history.write_all(&records).unwrap();
+        history.apply_retention(&app, 50).unwrap();
+        assert!(History::steps_path(&log).exists());
+        let removed = history.log_path(&records[0]);
+        assert!(!removed.exists() && !History::steps_path(&removed).exists());
+        assert!(History::read_steps(&removed).is_empty());
+        fs::write(History::steps_path(&log), "{").unwrap();
+        assert!(History::read_steps(&log).is_empty());
     }
 
     #[test]

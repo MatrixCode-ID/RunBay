@@ -721,7 +721,7 @@ impl Controller {
                     self.append_pending_lines(&run_id, true);
                 }
             }
-            RunEvent::PhaseChanged(_) => {
+            RunEvent::PhaseChanged(_) | RunEvent::StepChanged(_) => {
                 self.refresh_nav();
                 self.refresh_header();
                 self.refresh_popup_header();
@@ -782,6 +782,7 @@ impl Controller {
                             .map(|l| OutputLine {
                                 text: l.to_string(),
                                 stderr: false,
+                                step: 0,
                             })
                             .collect();
                         let limit = self.settings().read().unwrap().output_line_limit as usize;
@@ -1000,7 +1001,8 @@ impl Controller {
         let active = self.manager().active_for_app(&app.id);
         let active_infos: Vec<_> = active.iter().map(Run::info).collect();
         let button = |action: &crate::data::ActionDef| -> ActionButton {
-            let running = active_infos.iter().find(|r| r.action_id == action.id);
+            let own = |r: &&crate::runner::RunInfo| r.is_action(&app.id, &action.id);
+            let running = active_infos.iter().find(own);
             let enabled = match action.kind {
                 ActionKind::BuildRun => [ActionKind::Build, ActionKind::Run]
                     .iter()
@@ -1021,9 +1023,7 @@ impl Controller {
                 image: image.unwrap_or_default(),
                 enabled,
                 status: if running.is_some() { "running" } else { "" }.into(),
-                busy: active_infos
-                    .iter()
-                    .any(|r| r.action_id == action.id && r.is_busy()),
+                busy: active_infos.iter().filter(own).any(|r| r.is_busy()),
                 agent: running.is_some_and(|r| r.agent.is_some()),
                 bar_offset: 0,
                 single_use: action.single_use,
@@ -1069,16 +1069,25 @@ impl Controller {
             .iter()
             .filter(|info| {
                 info.single_use
+                    || info.app_id != app.id
                     || app
                         .action(&info.action_id)
                         .is_some_and(|a| !a.position.visible || a.position.path != "/")
             })
             .collect();
+        // Pipelines of other apps with a step in this app name their owner.
+        let run_name = |info: &crate::runner::RunInfo| {
+            if info.app_id == app.id {
+                info.action_name.clone()
+            } else {
+                format!("{} · {}", info.app_name, info.action_name)
+            }
+        };
         let hidden_tooltip = hidden
             .iter()
             .map(|info| match &info.agent {
-                Some(agent) => format!("{} ({agent})", info.action_name),
-                None => info.action_name.clone(),
+                Some(agent) => format!("{} ({agent})", run_name(info)),
+                None => run_name(info),
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -1086,7 +1095,7 @@ impl Controller {
         // Runs below the app: every active run, then the newest finished ones, up to 3.
         let mut runs: Vec<RunRow> = active_infos
             .iter()
-            .map(|i| convert::run_row(i, displayed, false))
+            .map(|i| convert::run_row(i, displayed, i.app_id != app.id))
             .collect();
         let mut seen: Vec<String> = active_infos.iter().map(|i| i.run_id.clone()).collect();
         if let Some(last) = self.manager().last_for_app(&app.id) {
@@ -1142,7 +1151,7 @@ impl Controller {
         let status_detail = if let Some(info) = badge_info {
             format!(
                 "{}: {} ({} active)",
-                info.action_name,
+                run_name(info),
                 if info.is_busy() {
                     "Working"
                 } else {
@@ -1191,7 +1200,7 @@ impl Controller {
             hidden_runs: ModelRc::new(VecModel::from(
                 hidden
                     .iter()
-                    .map(|run| convert::run_row(run, None, false))
+                    .map(|run| convert::run_row(run, None, run.app_id != app.id))
                     .collect::<Vec<_>>(),
             )),
             hidden_run: hidden

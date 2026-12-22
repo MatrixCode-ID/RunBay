@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{ActionPosition, ActionTree};
+use super::{ActionPosition, ActionTree, Stage};
 use serde::{Deserialize, Serialize};
 
 /// Which PowerShell runs the scripts of an app.
@@ -31,6 +31,15 @@ pub enum ActionKind {
     BuildRun,
     /// A user-defined script.
     Custom,
+    /// Runs other actions and inline scripts in stages.
+    Pipeline,
+}
+
+impl ActionKind {
+    /// Whether actions of this kind have a script of their own.
+    pub fn has_script(self) -> bool {
+        !matches!(self, ActionKind::BuildRun | ActionKind::Pipeline)
+    }
 }
 
 /// What happens when an action is triggered while its app still has an active run.
@@ -103,6 +112,7 @@ pub const ACTION_ICONS: &[(&str, &str)] = &[
     ("integration_instructions", "IDE"),
     ("code_blocks", "Code blocks"),
     ("data_object", "Data object"),
+    ("account_tree", "Pipeline"),
 ];
 
 /// Image formats accepted for app and action icons.
@@ -177,7 +187,7 @@ pub struct ActionDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_file: Option<String>,
     /// Script path relative to the app folder (`actions/<id>.ps1`); `None` for
-    /// `buildRun` and for build/run actions without a script.
+    /// `buildRun`, for pipelines, and for build/run actions without a script.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
     /// Overrides the app's working directory when set.
@@ -191,6 +201,9 @@ pub struct ActionDef {
     pub when_running: WhenRunning,
     /// History retention.
     pub retention: Retention,
+    /// Ordered stages of a pipeline; empty for every other kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<Stage>,
 }
 
 /// An app registered in RunBay, stored as `apps/<id>/app.json`.
@@ -239,6 +252,7 @@ impl ActionDef {
             ActionKind::Run => ("run", "Run"),
             ActionKind::BuildRun => ("build-run", "Build + Run"),
             ActionKind::Custom => ("custom", "New action"),
+            ActionKind::Pipeline => ("pipeline", "Pipeline"),
         };
         Self {
             position: ActionPosition::default(),
@@ -256,6 +270,7 @@ impl ActionDef {
             env: BTreeMap::new(),
             when_running: settings.default_when_running,
             retention: settings.default_retention(kind),
+            stages: Vec::new(),
         }
     }
 
@@ -266,6 +281,7 @@ impl ActionDef {
             ActionKind::Run => "play_arrow",
             ActionKind::BuildRun => "rocket_launch",
             ActionKind::Custom => "terminal",
+            ActionKind::Pipeline => "account_tree",
         })
     }
 }
@@ -308,7 +324,7 @@ impl AppDef {
     }
 
     /// Checks the structural rules of the specification (§4.1): at most one build, run,
-    /// and buildRun action, unique slug ids, and no script on buildRun.
+    /// and buildRun action, unique slug ids, no script on buildRun, and valid pipelines.
     pub fn validate(&self) -> Result<(), String> {
         if !super::ids::is_slug(&self.id) {
             return Err(format!("invalid app id \"{}\"", self.id));
@@ -325,13 +341,13 @@ impl AppDef {
         let mut seen = std::collections::HashSet::new();
         for action in &self.actions.items {
             if action.single_use
-                && (action.kind != ActionKind::Custom
+                && (!matches!(action.kind, ActionKind::Custom | ActionKind::Pipeline)
                     || action.icon_file.is_some()
                     || action.position.visible
                     || action.position.path != "/")
             {
                 return Err(format!(
-                    "single-use action {:?} must be a hidden root Custom action without an image",
+                    "single-use action {:?} must be a hidden root Custom or Pipeline action without an image",
                     action.name
                 ));
             }
@@ -357,6 +373,7 @@ impl AppDef {
                     action.id
                 ));
             }
+            super::pipeline::validate(self, action)?;
         }
         Ok(())
     }
@@ -478,6 +495,13 @@ pub struct DefaultRetention {
     pub build_run: Retention,
     /// For custom actions.
     pub custom: Retention,
+    /// For pipelines; absent in settings saved before pipelines existed.
+    #[serde(default = "pipeline_retention")]
+    pub pipeline: Retention,
+}
+
+fn pipeline_retention() -> Retention {
+    Retention::default_for(ActionKind::Pipeline)
 }
 
 impl Default for DefaultRetention {
@@ -487,6 +511,7 @@ impl Default for DefaultRetention {
             run: Retention::default_for(ActionKind::Run),
             build_run: Retention::default_for(ActionKind::BuildRun),
             custom: Retention::default_for(ActionKind::Custom),
+            pipeline: pipeline_retention(),
         }
     }
 }
@@ -575,6 +600,7 @@ impl Settings {
             ActionKind::Run => self.default_retention.run,
             ActionKind::BuildRun => self.default_retention.build_run,
             ActionKind::Custom => self.default_retention.custom,
+            ActionKind::Pipeline => self.default_retention.pipeline,
         }
     }
 }
@@ -779,7 +805,15 @@ mod tests {
             "autostart": true
         });
         let settings: Settings = serde_json::from_value(legacy.clone()).unwrap();
-        let back = serde_json::to_value(&settings).unwrap();
+        let mut back = serde_json::to_value(&settings).unwrap();
+        // Pipelines came later: their retention is added, and every saved value stays.
+        assert_eq!(
+            back["defaultRetention"]
+                .as_object_mut()
+                .unwrap()
+                .remove("pipeline"),
+            Some(serde_json::json!({"mode":"last","count":50}))
+        );
         for (field, value) in legacy.as_object().unwrap() {
             assert_eq!(&back[field], value, "{field}");
         }

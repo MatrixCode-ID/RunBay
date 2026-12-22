@@ -44,6 +44,35 @@ fn env_schema() -> Value {
     })
 }
 
+/// The `stages` argument of pipeline tools.
+fn stages_schema() -> Value {
+    let step = json!({
+        "id": { "type": "string", "description": "Unique slug in the pipeline; generated from the name when omitted." },
+        "name": { "type": "string", "description": "Display name. Required with script; defaults to the action's name." },
+        "action_id": { "type": "string", "description": "Existing Build, Run, Build + Run, or Custom action to run. Give either action_id or script." },
+        "app_id": { "type": "string", "description": "App of action_id; defaults to the pipeline's app." },
+        "script": { "type": "string", "description": "Inline PowerShell script that runs in the pipeline's app." },
+        "continue_on_error": { "type": "boolean", "default": false, "description": "A failure of this step does not fail the pipeline." },
+        "always": { "type": "boolean", "default": false, "description": "Run the step even after an earlier failure, but never after Stop." },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Terminate and fail the step after this time." },
+        "working_directory": { "type": "string" },
+        "env": env_schema()
+    });
+    let mut stage = step.clone();
+    stage["parallel"] = json!({
+        "type": "array", "minItems": 1, "maxItems": crate::data::pipeline::MAX_GROUP_STEPS,
+        "description": "Steps that run at the same time. A stage with parallel accepts only fail_fast besides it.",
+        "items": { "type": "object", "properties": step }
+    });
+    stage["fail_fast"] = json!({ "type": "boolean", "default": false, "description": "With parallel: stop the other steps of the group when one fails." });
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "description": "Ordered stages. Each stage is one step, or {parallel: [steps], fail_fast}. At most 64 steps; groups and pipelines do not nest.",
+        "items": { "type": "object", "properties": stage }
+    })
+}
+
 fn profile_form(copy: bool) -> Value {
     let mut properties = json!({"name":{"type":"string"}, "description":{"type":["string","null"]}, "folder":{"type":"string","description":"Absolute data folder."}});
     if copy {
@@ -191,7 +220,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "get_run",
-        description: "Status, exit code, start/end, source, and log path of one run.",
+        description: "Status, exit code, start/end, source, and log path of one run, with every step of a pipeline.",
         read_only: true,
         schema: || object(json!({ "run_id": { "type": "string" } }), &["run_id"]),
     },
@@ -205,7 +234,8 @@ pub const TOOLS: &[ToolDef] = &[
                     "run_id": { "type": "string" },
                     "tail": { "type": "integer", "minimum": 1 },
                     "offset": { "type": "integer", "minimum": 0 },
-                    "limit": { "type": "integer", "minimum": 1 }
+                    "limit": { "type": "integer", "minimum": 1 },
+                    "step": { "type": "string", "description": "Step id of a pipeline run. Returns only the lines of that step; offset and total count within it." }
                 }),
                 &["run_id"],
             )
@@ -253,6 +283,26 @@ pub const TOOLS: &[ToolDef] = &[
                     "if_running": { "type": "string", "enum": ["restart", "parallel"] }
                 }),
                 &["app_id", "name", "script"],
+            )
+        },
+    },
+    ToolDef {
+        name: "run_pipeline",
+        description: "Run several steps as one pipeline: saved actions (also of other apps) mixed with inline PowerShell scripts, one after another or in parallel groups. It stops at the first failing step unless the step has continue_on_error; steps with always still run. The result has one run id, combined output, and the status of every step. The pipeline is removed after its run; its record stays in Action History. wait, timeout_seconds, tail, and if_running behave like run_action, and if_running applies to every app involved. See help topic pipelines.",
+        read_only: false,
+        schema: || {
+            object(
+                json!({
+                    "app_id": { "type": "string", "description": "App that owns the run and its history." },
+                    "name": { "type": "string" },
+                    "stages": stages_schema(),
+                    "env": env_schema(),
+                    "wait": { "type": "boolean", "default": false },
+                    "timeout_seconds": { "type": "integer", "minimum": 1, "default": 600, "description": "How long wait=true waits; it does not stop the pipeline." },
+                    "tail": { "type": "integer", "minimum": 0, "default": 200 },
+                    "if_running": { "type": "string", "enum": ["restart", "parallel"] }
+                }),
+                &["app_id", "name", "stages"],
             )
         },
     },
@@ -361,7 +411,7 @@ pub const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "enum": ["build", "run", "buildRun", "custom"] },
                     "description": { "type": ["string", "null"], "description": "Multiline plain text. Omit to preserve the current description; blank or null clears it." },
                     "name": { "type": "string" },
-                    "icon": { "type": ["string", "null"], "description": "Action Material Symbol; null restores the default.", "enum": [null, "", "build", "play_arrow", "rocket_launch", "terminal", "refresh", "folder", "folder_open", "description", "settings", "desktop_windows", "bubble_chart", "code", "integration_instructions", "code_blocks", "data_object"] },
+                    "icon": { "type": ["string", "null"], "description": "Action Material Symbol; null restores the default.", "enum": [null, "", "build", "play_arrow", "rocket_launch", "terminal", "refresh", "folder", "folder_open", "description", "settings", "desktop_windows", "bubble_chart", "code", "integration_instructions", "code_blocks", "data_object", "account_tree"] },
                     "script": { "type": "string" },
                     "working_directory": { "type": ["string", "null"] },
                     "env": env_schema(),
@@ -409,7 +459,8 @@ pub const TOOLS: &[ToolDef] = &[
                     "default_when_running": { "type": "string", "enum": ["ask", "reject", "restart", "parallel"] },
                     "default_retention": { "type": "object", "properties": {
                         "build": retention_schema(), "run": retention_schema(),
-                        "build_run": retention_schema(), "custom": retention_schema()
+                        "build_run": retention_schema(), "custom": retention_schema(),
+                        "pipeline": retention_schema()
                     } },
                     "auto_update": { "type": "boolean" }
                 }),

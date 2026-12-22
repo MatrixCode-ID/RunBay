@@ -1272,3 +1272,275 @@ fn concurrent_single_use_starts_enforce_the_same_app_rule() {
     let (_, app) = client.call("get_app", json!({"app_id":"concurrent"}));
     assert_eq!(app["actions"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn pipeline_mixes_saved_actions_and_scripts_on_both_lifecycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let instance = Instance::start(&data, "unrestricted");
+    let mut handshake = Client::connect(&data);
+    let mut modern = Client::start(&data);
+    let meta = modern_meta("Modern Agent");
+    for (name, script) in [
+        ("Owner", "Write-Output 'owner build'"),
+        ("Other", "Write-Output \"other $env:LEVEL\""),
+    ] {
+        let id = name.to_lowercase();
+        assert!(!handshake.call("create_app", json!({"name":name})).0);
+        assert!(
+            !handshake
+                .call(
+                    "set_action",
+                    json!({"app_id":id,"action_id":"build","script":script})
+                )
+                .0
+        );
+    }
+    let arguments = json!({
+        "app_id":"owner","name":"Verify All","wait":true,"env":{"LEVEL":"pipeline"},
+        "stages":[
+            {"action_id":"build"},
+            {"parallel":[
+                {"app_id":"other","action_id":"build","name":"Other build"},
+                {"name":"First Script","script":"Write-Output 'first'\nWrite-Output 'second'"}
+            ],"fail_fast":true},
+            {"name":"Fails","script":"exit 7"},
+            {"action_id":"build","name":"Skipped"},
+            {"id":"cleanup","name":"Clean up","script":"Write-Output $env:RUNBAY_PIPELINE_STATUS","always":true}
+        ]
+    });
+    let mut runs = Vec::new();
+    for lifecycle in ["initialize", "inline"] {
+        let mut call = |tool: &str, args: Value| {
+            if lifecycle == "initialize" {
+                handshake.call(tool, args)
+            } else {
+                modern.call_with_meta(tool, args, Some(meta.clone()))
+            }
+        };
+        let (error, result) = call("run_pipeline", arguments.clone());
+        assert!(!error, "{lifecycle}: {result}");
+        assert_eq!(result["pipeline"], true);
+        assert_eq!(result["status"], "failed");
+        assert_eq!(result["exit_code"], 7);
+        assert_eq!(result["finished"], true);
+        let steps: Vec<_> = result["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| {
+                format!(
+                    "{} {} {} {}",
+                    step["id"].as_str().unwrap(),
+                    step["app_id"].as_str().unwrap(),
+                    step["group"],
+                    step["status"].as_str().unwrap()
+                )
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                "build owner null success",
+                "other-build other 1 success",
+                "first-script owner 1 success",
+                "fails owner null failed",
+                "skipped owner null skipped",
+                "cleanup owner null success"
+            ]
+        );
+        let tail = result["tail"].as_array().unwrap();
+        for line in ["owner build", "[Other build] other pipeline", "failed"] {
+            assert!(tail.contains(&json!(line)), "{line}: {tail:?}");
+        }
+
+        let run_id = result["run_id"].clone();
+        let (error, output) = call(
+            "read_output",
+            json!({"run_id":run_id,"step":"first-script"}),
+        );
+        assert!(!error, "{output}");
+        assert_eq!(
+            output["lines"],
+            json!(["[First Script] first", "[First Script] second"])
+        );
+        assert_eq!(output["total"], 2);
+        assert_eq!(output["step_status"], "success");
+        let (error, message) = call("read_output", json!({"run_id":run_id,"step":"missing"}));
+        assert!(error && message.as_str().unwrap().contains("first-script"));
+
+        // The temporary action and its scripts are gone; the record stays with the owner.
+        let (_, app) = call("get_app", json!({"app_id":"owner"}));
+        assert_eq!(app["actions"].as_array().unwrap().len(), 3);
+        assert!(!data.join("apps/owner/actions/verify-all.steps").exists());
+        assert!(!data.join("apps/owner/pipeline-runs").exists());
+        let (_, other) = call("list_runs", json!({"app_id":"other"}));
+        assert_eq!(other["runs"], json!([]));
+        runs.push(run_id);
+    }
+
+    // After a restart the steps and their output come from the files next to the log.
+    drop(instance);
+    let _instance = Instance::start(&data, "unrestricted");
+    for run_id in runs {
+        let (error, record) =
+            modern.call_with_meta("get_run", json!({"run_id":run_id}), Some(meta.clone()));
+        assert!(!error, "{record}");
+        assert_eq!(record["pipeline"], true);
+        assert_eq!(record["singleUse"], true);
+        assert_eq!(record["steps"][3]["exit_code"], 7);
+        assert_eq!(record["steps"][4]["status"], "skipped");
+        let (error, output) = modern.call_with_meta(
+            "read_output",
+            json!({"run_id":run_id,"step":"first-script","offset":1}),
+            Some(meta.clone()),
+        );
+        assert!(!error, "{output}");
+        assert_eq!(output["lines"], json!(["[First Script] second"]));
+        assert_eq!(output["offset"], 1);
+        assert_eq!(output["total"], 2);
+    }
+}
+
+#[test]
+fn running_pipeline_reports_steps_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    for name in ["Owner", "Other"] {
+        assert!(!client.call("create_app", json!({"name":name})).0);
+    }
+    let script = "Write-Output 'other'";
+    assert!(
+        !client
+            .call(
+                "set_action",
+                json!({"app_id":"other","action_id":"build","script":script})
+            )
+            .0
+    );
+    let pipeline = json!({"app_id":"owner","name":"Long","stages":[
+        {"name":"Wait","script":"Write-Output 'waiting'; Start-Sleep 60"},
+        {"app_id":"other","action_id":"build"}
+    ]});
+    let (error, started) = client.call("run_pipeline", pipeline.clone());
+    assert!(!error, "{started}");
+    let run_id = started["run_id"].clone();
+    let (error, waited) = client.call("wait_run", json!({"run_id":run_id,"timeout_seconds":1}));
+    assert!(!error, "{waited}");
+    assert_eq!(waited["finished"], false);
+    assert_eq!(waited["steps"][0]["status"], "running");
+    assert_eq!(waited["steps"][1]["status"], "pending");
+
+    // The other app is busy too, and a refused start leaves nothing behind.
+    let (error, message) = client.call("run_action", json!({"app_id":"other","action_id":"build"}));
+    let message = message.as_str().unwrap();
+    assert!(error && message.contains("app is running") && message.contains("Owner › Long"));
+    let (error, message) = client.call("run_pipeline", pipeline);
+    assert!(error && message.as_str().unwrap().contains("if_running"));
+    let (error, message) = client.call(
+        "delete_action",
+        json!({"app_id":"other","action_id":"build"}),
+    );
+    assert!(error && message.as_str().unwrap().contains("stop"));
+    assert!(!data.join("apps/owner/actions/long-2.steps").exists());
+
+    let (error, stopped) = client.call("stop_run", json!({"run_id":run_id}));
+    assert!(!error, "{stopped}");
+    assert_eq!(stopped["status"], "stopped");
+    assert_eq!(stopped["steps"][0]["status"], "stopped");
+    assert_eq!(stopped["steps"][1]["status"], "skipped");
+}
+
+#[test]
+fn invalid_pipelines_are_refused_and_leave_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let _instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    assert!(!client.call("create_app", json!({"name":"Owner"})).0);
+    let script = json!({"name":"Ok","script":"exit 0"});
+    for (stages, expected) in [
+        (json!([]), "nonempty array"),
+        (
+            json!([{"name":"Nothing"}]),
+            "needs an action_id or a script",
+        ),
+        (
+            json!([script, {"action_id":"build","script":"exit"}]),
+            "step 2",
+        ),
+        (json!([{"script":"exit"}]), "needs a name"),
+        (
+            json!([{"name":"A","script":"exit","wait":true}]),
+            "\"wait\"",
+        ),
+        (json!([{"parallel":[]}]), "nonempty array"),
+        (
+            json!([{"parallel":[{"parallel":[script]}]}]),
+            "\"parallel\"",
+        ),
+        (
+            json!([{"id":"a","name":"A","script":"exit"},{"id":"a","name":"B","script":"exit"}]),
+            "id of another step",
+        ),
+        (
+            json!([{"name":"A","script":"exit","timeout_seconds":0}]),
+            "at least 1 second",
+        ),
+        (json!([script, {"action_id":"build"}]), "has no script"),
+        (
+            json!([script, {"app_id":"gone","action_id":"build"}]),
+            "gone",
+        ),
+    ] {
+        let (error, message) = client.call(
+            "run_pipeline",
+            json!({"app_id":"owner","name":"Bad","stages":stages}),
+        );
+        let message = message.as_str().unwrap_or_default().to_string();
+        assert!(error && message.contains(expected), "{stages}: {message}");
+        assert!(!data.join("apps/owner/actions/bad.steps").exists());
+    }
+    let (_, app) = client.call("get_app", json!({"app_id":"owner"}));
+    assert_eq!(app["actions"].as_array().unwrap().len(), 3);
+    let (_, runs) = client.call("list_runs", json!({}));
+    assert_eq!(runs["runs"], json!([]));
+}
+
+#[test]
+fn pipeline_confirmation_lists_every_stage_and_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::path::absolute(dir.path().join("data")).unwrap();
+    let instance = Instance::start(&data, "unrestricted");
+    let mut client = Client::connect(&data);
+    assert!(!client.call("create_app", json!({"name":"Owner"})).0);
+    drop(client);
+    drop(instance);
+    let _instance = Instance::start(&data, "askFirst");
+    let mut client = Client::start(&data);
+    let (error, message) = client.call_with_meta(
+        "run_pipeline",
+        json!({"app_id":"owner","name":"Release","stages":[
+            {"action_id":"build","timeout_seconds":60},
+            {"parallel":[
+                {"name":"Script A","script":"Write-Output 'a'"},
+                {"app_id":"service","action_id":"deploy","always":true}
+            ],"fail_fast":true}
+        ]}),
+        Some(modern_meta("Modern Agent")),
+    );
+    let message = message.as_str().unwrap();
+    assert!(error && message.contains("denied"), "{message}");
+    for part in [
+        "Run the pipeline \"Release\" in Owner",
+        "1. Build (Owner › Build; timeout 60 s)",
+        "2. In parallel, fail fast:",
+        "Script A (inline script)",
+        "Write-Output 'a'",
+        "(service › deploy; always run)",
+    ] {
+        assert!(message.contains(part), "{part}\n{message}");
+    }
+}

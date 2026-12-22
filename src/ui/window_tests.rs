@@ -228,6 +228,7 @@ fn window_states(folder: &Path, early: bool) -> Vec<Vec<Vec<String>>> {
     c.append_popup_lines(&["first", "the longest line"].map(|text| OutputLine {
         text: text.into(),
         stderr: false,
+        step: 0,
     }));
     let output = c.state.borrow().popup.output.clone();
     output.select(|selection| selection.all());

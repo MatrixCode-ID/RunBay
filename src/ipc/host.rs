@@ -436,7 +436,9 @@ impl Host {
         }
         let gate = self.profiles.operation()?;
         let target = target.unwrap();
-        if matches!(tool, "run_action" | "run_once") && !self.profiles.get(&target.id)?.active {
+        if matches!(tool, "run_action" | "run_once" | "run_pipeline")
+            && !self.profiles.get(&target.id)?.active
+        {
             bail!(
                 "Profile \"{}\" is inactive. Activate it explicitly with activate_profile before running actions.",
                 target.id
@@ -522,11 +524,16 @@ impl ToolHost<'_> {
                 files.push((PathBuf::from(&name), fs::read(&path)?));
             } else if name == "actions" {
                 for script in fs::read_dir(&path)?.flatten() {
+                    let relative = PathBuf::from("actions").join(script.file_name());
                     if script.path().is_file() {
-                        files.push((
-                            PathBuf::from("actions").join(script.file_name()),
-                            fs::read(script.path())?,
-                        ));
+                        files.push((relative, fs::read(script.path())?));
+                        continue;
+                    }
+                    // The inline step scripts of a pipeline.
+                    for step in fs::read_dir(script.path())?.flatten() {
+                        if step.path().is_file() {
+                            files.push((relative.join(step.file_name()), fs::read(step.path())?));
+                        }
                     }
                 }
             }
@@ -618,10 +625,7 @@ impl ToolHost<'_> {
         snapshot.files[index].1 = Vec::new();
         snapshot.files.retain(|(path, _)| {
             !stale.iter().any(|action| {
-                action
-                    .script
-                    .as_deref()
-                    .is_some_and(|script| path == std::path::Path::new(script))
+                action_scripts(action).any(|script| path == std::path::Path::new(script))
             })
         });
         for action in live {
@@ -631,7 +635,7 @@ impl ToolHost<'_> {
                     action.name
                 );
             }
-            if let Some(script) = &action.script {
+            for script in action_scripts(action) {
                 let path = PathBuf::from(script);
                 let bytes = fs::read(self.store.app_dir(app_id).join(&path))?;
                 snapshot.files.push((path, bytes));
@@ -647,6 +651,14 @@ impl ToolHost<'_> {
         saved.1 = serde_json::to_vec_pretty(&restored)?;
         Ok(())
     }
+}
+
+/// The script of an action and the inline scripts of its pipeline steps.
+fn action_scripts(action: &crate::data::ActionDef) -> impl Iterator<Item = &String> {
+    action
+        .script
+        .iter()
+        .chain(action.pipeline_steps().filter_map(|s| s.script.as_ref()))
 }
 
 fn write_reply(out: &mut File, reply: &Reply) -> Result<()> {

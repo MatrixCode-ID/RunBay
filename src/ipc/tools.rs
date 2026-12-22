@@ -1,6 +1,7 @@
 //! Execution of the MCP tools inside the GUI process.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -12,8 +13,9 @@ use crate::data::profiles::{
     AddKind, CopySelection, Deletion, ProfileEdit, Profiles, Runtime, StartupMode, Target,
 };
 use crate::data::{
-    ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey, IconSize, LoadedApp,
-    Retention, RunRecord, RunStatus, Shell, Source, ThemePref, WhenRunning, action_tree, ids,
+    ActionDef, ActionKind, ActionPosition, AppDef, ChildProcesses, EntryKey, History, IconSize,
+    LoadedApp, ParallelGroup, Retention, RunRecord, RunStatus, Shell, Source, Stage, Step,
+    StepRecord, ThemePref, WhenRunning, action_tree, ids, pipeline,
 };
 use crate::runner::{Run, RunInfo, RunRequest, StartOutcome};
 
@@ -77,6 +79,235 @@ fn app_name(host: &ToolHost<'_>, id: &str) -> String {
     }
 }
 
+/// Inline scripts by step id.
+type StepScripts = Vec<(String, String)>;
+
+/// Reads the `stages` argument. Inline scripts are returned as `(step id, script)`; their
+/// steps already hold the path the script is written to.
+fn parse_stages(
+    owner: &str,
+    pipeline_id: &str,
+    stages: &Value,
+) -> Result<(Vec<Stage>, StepScripts)> {
+    let list = |value: &Value, what: &str| -> Result<Vec<Value>> {
+        value
+            .as_array()
+            .filter(|items| !items.is_empty())
+            .cloned()
+            .with_context(|| format!("{what} must be a nonempty array"))
+    };
+    let stages = list(stages, "stages")?;
+    let mut inputs = Vec::new();
+    for (index, stage) in stages.iter().enumerate() {
+        let number = index + 1;
+        if stage.get("parallel").is_some() {
+            known_fields(stage, &["parallel", "fail_fast"])
+                .with_context(|| format!("stage {number}"))?;
+            inputs.extend(list(
+                &stage["parallel"],
+                &format!("\"parallel\" of stage {number}"),
+            )?);
+        } else {
+            inputs.push(stage.clone());
+        }
+    }
+    let mut used: Vec<String> = inputs
+        .iter()
+        .filter_map(|step| opt_str(step, "id").map(str::to_owned))
+        .collect();
+    let mut scripts = Vec::new();
+    let mut steps = Vec::new();
+    for (index, input) in inputs.iter().enumerate() {
+        let (step, script) =
+            parse_step(owner, pipeline_id, input, &mut used).with_context(|| {
+                let name = ["name", "id", "action_id"]
+                    .iter()
+                    .find_map(|key| opt_str(input, key));
+                match name {
+                    Some(name) => format!("step {} (\"{name}\")", index + 1),
+                    None => format!("step {}", index + 1),
+                }
+            })?;
+        scripts.extend(script.map(|script| (step.id.clone(), script)));
+        steps.push(step);
+    }
+    let mut steps = steps.into_iter();
+    let stages = stages
+        .iter()
+        .enumerate()
+        .map(|(index, stage)| {
+            Ok(match stage.get("parallel").and_then(Value::as_array) {
+                Some(group) => Stage::Parallel(ParallelGroup {
+                    parallel: steps.by_ref().take(group.len()).collect(),
+                    fail_fast: parse(stage, "fail_fast")
+                        .with_context(|| format!("stage {}", index + 1))?
+                        .unwrap_or(false),
+                }),
+                None => Stage::Step(steps.next().context("a stage has no step")?),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok((stages, scripts))
+}
+
+fn known_fields(value: &Value, fields: &[&str]) -> Result<()> {
+    let object = value.as_object().context("must be an object")?;
+    if let Some(key) = object.keys().find(|key| !fields.contains(&key.as_str())) {
+        bail!("unknown field \"{key}\"; use {}", fields.join(", "));
+    }
+    Ok(())
+}
+
+fn parse_step(
+    owner: &str,
+    pipeline_id: &str,
+    input: &Value,
+    used: &mut Vec<String>,
+) -> Result<(Step, Option<String>)> {
+    known_fields(
+        input,
+        &[
+            "id",
+            "name",
+            "app_id",
+            "action_id",
+            "script",
+            "continue_on_error",
+            "always",
+            "timeout_seconds",
+            "working_directory",
+            "env",
+        ],
+    )?;
+    let text = |name: &str| -> Result<Option<String>> {
+        Ok(parse::<String>(input, name)?
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty()))
+    };
+    let name = text("name")?;
+    let action = text("action_id")?;
+    let app = text("app_id")?;
+    let script = parse::<String>(input, "script")?;
+    match (&action, &script) {
+        (Some(_), Some(_)) => bail!("give either action_id or script, not both"),
+        (None, None) => bail!("needs an action_id or a script"),
+        (None, Some(script)) => {
+            if script.trim().is_empty() {
+                bail!("the script is empty");
+            }
+            if name.is_none() {
+                bail!("an inline script needs a name");
+            }
+            if app.as_deref().is_some_and(|app| app != owner) {
+                bail!("an inline script runs in the owner app; remove app_id");
+            }
+        }
+        (Some(_), None) => {}
+    }
+    let id = match text("id")? {
+        Some(id) => id,
+        None => {
+            let base = name.as_deref().or(action.as_deref()).unwrap_or_default();
+            let id = ids::unique_slug(base, |id| used.iter().any(|other| other == id));
+            used.push(id.clone());
+            id
+        }
+    };
+    Ok((
+        Step {
+            script: script
+                .is_some()
+                .then(|| pipeline::step_script(pipeline_id, &id)),
+            id,
+            name,
+            app: app.filter(|app| app != owner),
+            action,
+            continue_on_error: parse(input, "continue_on_error")?.unwrap_or(false),
+            always: parse(input, "always")?.unwrap_or(false),
+            timeout_seconds: parse(input, "timeout_seconds")?,
+            working_directory: text("working_directory")?,
+            env: opt_env(input, "env")?.unwrap_or_default(),
+        },
+        script,
+    ))
+}
+
+/// Every stage of a pipeline call with its targets, options, and inline scripts, for the
+/// confirmation dialog.
+fn describe_stages(host: &ToolHost<'_>, args: &Value) -> String {
+    let owner = opt_str(args, "app_id").unwrap_or_default();
+    let (stages, scripts) = match parse_stages(owner, "pipeline", &args["stages"]) {
+        Ok(parsed) => parsed,
+        Err(error) => return format!("The stages are not valid: {error:#}"),
+    };
+    let variables = |env: &BTreeMap<String, String>| {
+        env.iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut lines = Vec::new();
+    if let Ok(Some(env)) = opt_env(args, "env")
+        && !env.is_empty()
+    {
+        lines.push(format!("Environment: {}", variables(&env)));
+    }
+    let describe_step = |lines: &mut Vec<String>, step: &Step, bullet: &str, indent: &str| {
+        let app_id = step.app_id(owner);
+        let (name, target) = match &step.action {
+            Some(id) => {
+                let app = host.store.load_app(app_id);
+                let (app, action) = match &app {
+                    LoadedApp::Ok(app) => (
+                        app.name.as_str(),
+                        app.action(id).map_or(id.as_str(), |a| a.name.as_str()),
+                    ),
+                    LoadedApp::Errored { .. } => (app_id, id.as_str()),
+                };
+                (
+                    step.name.clone().unwrap_or_else(|| action.to_owned()),
+                    format!("{app} › {action}"),
+                )
+            }
+            None => (step.label().to_owned(), "inline script".to_owned()),
+        };
+        let mut details = vec![target];
+        if step.continue_on_error {
+            details.push("continue on error".into());
+        }
+        if step.always {
+            details.push("always run".into());
+        }
+        if let Some(seconds) = step.timeout_seconds {
+            details.push(format!("timeout {seconds} s"));
+        }
+        if let Some(dir) = &step.working_directory {
+            details.push(format!("in {dir}"));
+        }
+        if !step.env.is_empty() {
+            details.push(variables(&step.env));
+        }
+        lines.push(format!("{bullet} {name} ({})", details.join("; ")));
+        if let Some((_, script)) = scripts.iter().find(|(id, _)| *id == step.id) {
+            lines.extend(script.lines().map(|line| format!("{indent}{line}")));
+        }
+    };
+    for (index, stage) in stages.iter().enumerate() {
+        let number = format!("{}.", index + 1);
+        match stage {
+            Stage::Step(step) => describe_step(&mut lines, step, &number, "      "),
+            Stage::Parallel(group) => {
+                let mode = if group.fail_fast { ", fail fast" } else { "" };
+                lines.push(format!("{number} In parallel{mode}:"));
+                for step in &group.parallel {
+                    describe_step(&mut lines, step, "   •", "         ");
+                }
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 /// The operation of a tool call in plain words, for the confirmation dialog.
 pub(super) fn describe(host: &ToolHost<'_>, tool: &str, args: &Value) -> String {
     let app = || {
@@ -133,6 +364,12 @@ pub(super) fn describe(host: &ToolHost<'_>, tool: &str, args: &Value) -> String 
             app(),
             opt_str(args, "script").unwrap_or_default()
         ),
+        "run_pipeline" => format!(
+            "Run the pipeline \"{}\" in {}\n\n{}",
+            opt_str(args, "name").unwrap_or_default(),
+            app(),
+            describe_stages(host, args)
+        ),
         "wait_run" => format!("Wait for {}", run()),
         "stop_run" => format!("Stop {}", run()),
         "create_app" => format!(
@@ -177,7 +414,7 @@ pub(super) fn execute(
         "get_run" => {
             let id = arg_str(args, "run_id")?;
             let (record, app_id) = find_run(host, id)?;
-            Ok(record_json(host, &app_id, &record))
+            Ok(run_details(host, &app_id, &record))
         }
         "read_output" => Ok(qualified(read_output(host, args)?, host)),
         "get_settings" => {
@@ -185,11 +422,13 @@ pub(super) fn execute(
             value["profile_id"] = json!(host.target.id);
             Ok(value)
         }
-        "run_action" | "run_once" => {
-            let run = if tool == "run_action" {
-                start_action(host, agent, args, arg_str(args, "action_id")?, false)?
-            } else {
-                run_once(host, agent, args)?
+        "run_action" | "run_once" | "run_pipeline" => {
+            let run = match tool {
+                "run_action" => {
+                    start_action(host, agent, args, arg_str(args, "action_id")?, false)?
+                }
+                "run_once" => run_once(host, agent, args)?,
+                _ => run_pipeline(host, agent, args)?,
             };
             drop(mutation);
             drop(gate);
@@ -199,7 +438,7 @@ pub(super) fn execute(
             let id = arg_str(args, "run_id")?;
             let Some(run) = host.manager.find(id) else {
                 let (record, app) = find_run(host, id)?;
-                let mut value = record_json(host, &app, &record);
+                let mut value = run_details(host, &app, &record);
                 value["finished"] = json!(record.status != RunStatus::Running);
                 let tail = opt_u64(args, "tail").map_or(DEFAULT_TAIL, |t| t as usize);
                 if tail > 0 {
@@ -315,6 +554,7 @@ fn get_app(host: &ToolHost<'_>, id: &str) -> Result<Value> {
 fn info_record(info: &RunInfo) -> RunRecord {
     RunRecord {
         archived: false,
+        pipeline: info.kind == ActionKind::Pipeline,
         run_id: info.run_id.clone(),
         action_id: info.action_id.clone(),
         action_name: Some(info.action_name.clone()),
@@ -350,20 +590,55 @@ fn find_run(host: &ToolHost<'_>, run_id: &str) -> Result<(RunRecord, String)> {
     bail!("there is no run \"{run_id}\"")
 }
 
+/// The log of a run, absent when its action keeps no history.
+fn log_path(host: &ToolHost<'_>, app_id: &str, r: &RunRecord) -> Option<PathBuf> {
+    // Joining an absolute path, as records from memory have, returns that path.
+    (!r.log.is_empty()).then(|| host.store.history(app_id).log_path(r))
+}
+
+/// The steps of a pipeline run, from memory while it is there and else from its log folder.
+fn run_steps(host: &ToolHost<'_>, app_id: &str, r: &RunRecord) -> Vec<StepRecord> {
+    if !r.pipeline {
+        return Vec::new();
+    }
+    match host.manager.find(&r.run_id) {
+        Some(run) => run.info().steps.to_vec(),
+        None => log_path(host, app_id, r)
+            .map(|log| History::read_steps(&log))
+            .unwrap_or_default(),
+    }
+}
+
+fn steps_json(steps: &[StepRecord]) -> Value {
+    steps
+        .iter()
+        .map(|step| {
+            json!({
+                "id": step.id,
+                "name": step.name,
+                "group": step.group,
+                "app_id": step.app_id,
+                "action_id": step.action_id,
+                "status": step.status_name(),
+                "exit_code": step.exit_code,
+                "start": step.start,
+                "end": step.end,
+            })
+        })
+        .collect()
+}
+
+/// A run summary with the steps of a pipeline.
+fn run_details(host: &ToolHost<'_>, app_id: &str, r: &RunRecord) -> Value {
+    let mut value = record_json(host, app_id, r);
+    if r.pipeline {
+        value["steps"] = steps_json(&run_steps(host, app_id, r));
+    }
+    value
+}
+
 fn record_json(host: &ToolHost<'_>, app_id: &str, r: &RunRecord) -> Value {
-    let log = if r.log.is_empty() {
-        None
-    } else if std::path::Path::new(&r.log).is_absolute() {
-        Some(r.log.clone())
-    } else {
-        Some(
-            host.store
-                .history(app_id)
-                .log_path(r)
-                .to_string_lossy()
-                .into_owned(),
-        )
-    };
+    let log = log_path(host, app_id, r);
     json!({
         "run_id": r.run_id,
         "app_id": app_id,
@@ -371,6 +646,7 @@ fn record_json(host: &ToolHost<'_>, app_id: &str, r: &RunRecord) -> Value {
         "action_id": r.action_id,
         "actionName": r.action_name,
         "singleUse": r.single_use,
+        "pipeline": r.pipeline,
         "status": r.status,
         "exit_code": r.exit_code,
         "start": r.start,
@@ -448,6 +724,9 @@ fn read_output(host: &ToolHost<'_>, args: &Value) -> Result<Value> {
     let tail = opt_u64(args, "tail").map(|t| t as usize);
     let offset = opt_u64(args, "offset");
     let limit = opt_u64(args, "limit").map(|l| l as usize);
+    if let Some(step) = parse::<String>(args, "step")? {
+        return read_step_output(host, id, &step, tail, offset, limit);
+    }
 
     if let Some(run) = host.manager.find(id) {
         let total = run.total_lines();
@@ -472,16 +751,7 @@ fn read_output(host: &ToolHost<'_>, args: &Value) -> Result<Value> {
         }
     }
     let (record, app_id) = find_run(host, id)?;
-    let path = if std::path::Path::new(&record.log).is_absolute() {
-        std::path::PathBuf::from(&record.log)
-    } else {
-        host.store.history(&app_id).log_path(&record)
-    };
-    if record.log.is_empty() || !path.exists() {
-        bail!("the output of run \"{id}\" is no longer available (history retention)");
-    }
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let text = read_log(host, &app_id, &record)?;
     let all: Vec<&str> = text.lines().collect();
     let total = all.len() as u64;
     let (start, slice) = match (tail, offset) {
@@ -504,6 +774,101 @@ fn read_output(host: &ToolHost<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
+fn read_log(host: &ToolHost<'_>, app_id: &str, record: &RunRecord) -> Result<String> {
+    let path = log_path(host, app_id, record)
+        .filter(|path| path.exists())
+        .with_context(|| {
+            format!(
+                "the output of run \"{}\" is no longer available (history retention)",
+                record.run_id
+            )
+        })?;
+    std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))
+}
+
+/// The output of one pipeline step. Offsets count only the lines of that step.
+fn read_step_output(
+    host: &ToolHost<'_>,
+    id: &str,
+    step_id: &str,
+    tail: Option<usize>,
+    offset: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Value> {
+    let (record, app_id) = find_run(host, id)?;
+    if !record.pipeline {
+        bail!("run \"{id}\" is not a pipeline; omit step");
+    }
+    let steps = run_steps(host, &app_id, &record);
+    let index = steps
+        .iter()
+        .position(|step| step.id == step_id)
+        .with_context(|| {
+            if steps.is_empty() {
+                return "the steps of this run were not stored; omit step".to_owned();
+            }
+            let ids: Vec<_> = steps.iter().map(|step| step.id.as_str()).collect();
+            format!(
+                "run \"{id}\" has no step \"{step_id}\"; its steps are {}",
+                ids.join(", ")
+            )
+        })?;
+    let memory = host.manager.find(id).map(|run| {
+        let (first, lines) = run.step_lines(index as u8 + 1);
+        let lines: Vec<_> = lines.iter().map(|line| ansi::strip(&line.text)).collect();
+        (first, lines)
+    });
+    // Lines that left memory are read from the log, whose step ranges are stored when the
+    // run ends. Until then the oldest line in memory is the first one available.
+    let stored = || -> Result<(u64, Vec<String>)> {
+        let ranges = log_path(host, &app_id, &record)
+            .map(|log| History::read_steps(&log))
+            .and_then(|steps| steps.into_iter().nth(index))
+            .context("the output of this step is no longer available (history retention)")?
+            .lines;
+        let text = read_log(host, &app_id, &record)?;
+        let all: Vec<&str> = text.lines().collect();
+        let lines = ranges
+            .iter()
+            .flat_map(|&[from, to]| {
+                let to = (to as usize).min(all.len());
+                &all[(from as usize).min(to)..to]
+            })
+            .map(|line| (*line).to_owned())
+            .collect();
+        Ok((0, lines))
+    };
+    let (first, lines) = match memory {
+        Some((first, lines)) if first == 0 || offset.is_none_or(|offset| offset >= first) => {
+            (first, lines)
+        }
+        Some(memory) => stored().unwrap_or(memory),
+        None => stored()?,
+    };
+    let total = first + lines.len() as u64;
+    let (start, count) = match offset {
+        Some(offset) => (offset.clamp(first, total), limit.unwrap_or(DEFAULT_TAIL)),
+        None => {
+            let tail = tail.unwrap_or(DEFAULT_TAIL).min(lines.len());
+            (total - tail as u64, tail)
+        }
+    };
+    let lines: Vec<_> = lines
+        .into_iter()
+        .skip((start - first) as usize)
+        .take(count)
+        .collect();
+    Ok(json!({
+        "run_id": id,
+        "status": record.status,
+        "step": step_id,
+        "step_status": steps[index].status_name(),
+        "offset": start,
+        "total": total,
+        "lines": lines,
+    }))
+}
+
 fn run_json(run: &Run, tail: usize, finished: bool) -> Value {
     let info = run.info();
     let mut value = json!({
@@ -515,7 +880,11 @@ fn run_json(run: &Run, tail: usize, finished: bool) -> Value {
         "duration_seconds": info.duration().num_milliseconds() as f64 / 1000.0,
         "finished": finished,
         "log_path": info.log_path,
+        "pipeline": info.kind == ActionKind::Pipeline,
     });
+    if info.kind == ActionKind::Pipeline {
+        value["steps"] = steps_json(&info.steps);
+    }
     if tail > 0 {
         value["tail"] = Value::from(
             run.tail(tail)
@@ -583,7 +952,7 @@ fn start_action(
     let active_list = |active: &[RunInfo]| {
         active
             .iter()
-            .map(|i| format!("{} ({})", i.run_id, i.action_name))
+            .map(|i| format!("{} ({} › {})", i.run_id, i.app_name, i.action_name))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -611,13 +980,65 @@ fn run_response(run: &Run, args: &Value, progress: &mut dyn FnMut(u64, Vec<Strin
 }
 
 fn run_once(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Run> {
-    let app_id = arg_str(args, "app_id")?;
-    let name = arg_str(args, "name")?.trim();
     let script = arg_str(args, "script")?;
-    if name.is_empty() || script.trim().is_empty() {
+    if arg_str(args, "name")?.trim().is_empty() || script.trim().is_empty() {
         bail!("run_once requires a name and a nonempty PowerShell script");
     }
-    let (action_id, app_name) = {
+    let run = run_single_use(host, agent, args, ActionKind::Custom, |app, action_id| {
+        app.action_mut(action_id)
+            .context("the action exists")?
+            .working_directory = opt_str(args, "working_directory")
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_owned);
+        host.store.write_script(app, action_id, script)
+    })?;
+    host.announce(
+        agent,
+        format!("{agent} ran a single-use action in {}", run.info().app_name),
+    );
+    Ok(run)
+}
+
+fn run_pipeline(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Run> {
+    let app_id = arg_str(args, "app_id")?;
+    if arg_str(args, "name")?.trim().is_empty() {
+        bail!("run_pipeline requires a name");
+    }
+    if args.get("working_directory").is_some() {
+        bail!("a pipeline has no working_directory; set it on the steps that need it");
+    }
+    let run = run_single_use(host, agent, args, ActionKind::Pipeline, |app, action_id| {
+        let (stages, scripts) = parse_stages(app_id, action_id, &args["stages"])?;
+        app.action_mut(action_id)
+            .context("the action exists")?
+            .stages = stages;
+        app.validate().map_err(anyhow::Error::msg)?;
+        for (step, script) in scripts {
+            host.store
+                .write_step_script(app, action_id, &step, &script)?;
+        }
+        Ok(())
+    })?;
+    host.announce(
+        agent,
+        format!("{agent} ran a pipeline in {}", run.info().app_name),
+    );
+    Ok(run)
+}
+
+/// Creates a hidden single-use action, lets `prepare` write its scripts, and starts it. The
+/// action is removed when its run ends or when it cannot start.
+fn run_single_use(
+    host: &ToolHost<'_>,
+    agent: &str,
+    args: &Value,
+    kind: ActionKind,
+    prepare: impl FnOnce(&mut AppDef, &str) -> Result<()>,
+) -> Result<Run> {
+    let app_id = arg_str(args, "app_id")?;
+    let name = arg_str(args, "name")?.trim();
+    let action_id = {
         let _mutation = host.store.app_mutation();
         let mut app = load_app(host, app_id)?;
         let settings = host.settings.read().unwrap().clone();
@@ -631,25 +1052,21 @@ fn run_once(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Run> {
                 ..ActionPosition::default()
             },
             single_use: true,
-            working_directory: opt_str(args, "working_directory")
-                .map(str::trim)
-                .filter(|dir| !dir.is_empty())
-                .map(str::to_owned),
             env: opt_env(args, "env")?.unwrap_or_default(),
-            ..ActionDef::new(ActionKind::Custom, &settings)
+            ..ActionDef::new(kind, &settings)
         };
         app.actions.items.push(action);
-        host.store.write_script(&mut app, &action_id, script)?;
-        if let Err(error) = host.store.save_app(&app) {
+        if let Err(error) = prepare(&mut app, &action_id).and_then(|()| host.store.save_app(&app)) {
             if let Some(path) = host.store.script_path(&app, &action_id) {
                 let _ = std::fs::remove_file(path);
             }
+            host.store.remove_step_scripts(app_id, &action_id);
             return Err(error);
         }
-        (action_id, app.name)
+        action_id
     };
-    let run = match start_action(host, agent, args, &action_id, true) {
-        Ok(run) => run,
+    match start_action(host, agent, args, &action_id, true) {
+        Ok(run) => Ok(run),
         Err(error) => {
             let _mutation = host.store.app_mutation();
             if let Ok(mut app) = load_app(host, app_id)
@@ -657,14 +1074,9 @@ fn run_once(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Run> {
             {
                 log::warn!("cannot remove temporary action after a rejected start: {cleanup:#}");
             }
-            return Err(error);
+            Err(error)
         }
-    };
-    host.announce(
-        agent,
-        format!("{agent} ran a single-use action in {app_name}"),
-    );
-    Ok(run)
+    }
 }
 
 fn create_app(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
@@ -933,6 +1345,9 @@ fn set_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value> {
             Some("build-run") => ActionKind::BuildRun,
             _ => ActionKind::Custom,
         });
+        if kind == ActionKind::Pipeline {
+            bail!("use run_pipeline to create and start a pipeline");
+        }
         if kind != ActionKind::Custom && app.action_of(kind).is_some() {
             bail!("the app already has a {kind:?} action");
         }
@@ -1101,11 +1516,7 @@ fn delete_action(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Value
     }
     if host.manager.active_for_app(app_id).iter().any(|run| {
         let info = run.info();
-        removed.iter().any(|action| {
-            info.action_id == action.id
-                || (info.kind == ActionKind::BuildRun
-                    && matches!(action.kind, ActionKind::Build | ActionKind::Run))
-        })
+        removed.iter().any(|action| info.uses(&original, action))
     }) {
         bail!("stop the action before removing it");
     }
@@ -1189,6 +1600,7 @@ fn update_settings(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Val
             ("run", &mut s.default_retention.run),
             ("build_run", &mut s.default_retention.build_run),
             ("custom", &mut s.default_retention.custom),
+            ("pipeline", &mut s.default_retention.pipeline),
         ] {
             if let Some(value) = parse::<Retention>(retention, key)? {
                 if matches!(value, Retention::Last { count: 0 }) {

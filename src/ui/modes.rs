@@ -413,7 +413,9 @@ impl Controller {
     pub(super) fn open_output(&self, app_id: &str, run: &str) {
         let run_id = (!run.is_empty()).then(|| run.to_owned()).or_else(|| {
             self.manager()
-                .last_for_app(app_id)
+                .active_for_app(app_id)
+                .pop()
+                .or_else(|| self.manager().last_for_app(app_id))
                 .map(|r| r.id())
                 .or_else(|| {
                     self.state
@@ -439,6 +441,7 @@ impl Controller {
                             .map(|line| OutputLine {
                                 text: (*line).to_string(),
                                 stderr: false,
+                                step: 0,
                             })
                             .collect();
                         (first as u64, lines)

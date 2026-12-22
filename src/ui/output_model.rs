@@ -172,6 +172,7 @@ mod tests {
                 _ => "x".repeat(index % 50),
             },
             stderr: index.is_multiple_of(4),
+            step: 0,
         }
     }
 
