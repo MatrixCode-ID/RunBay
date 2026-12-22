@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 const EXE: &str = env!("CARGO_BIN_EXE_runbay");
+/// How long a raw pipe client waits for a free pipe instance. The host opens
+/// the next instance only after it accepted the previous client, which can take
+/// longer than a fraction of a second on a loaded machine.
+const CONNECT_WAIT_MS: u32 = 10_000;
 
 struct Instance {
     child: Child,
@@ -733,7 +737,7 @@ fn legacy_bridge_can_still_call_tools() {
     let data = std::path::absolute(dir.path().join("data")).unwrap();
     let _instance = Instance::start(&data, "unrestricted");
     let name = pipe::pipe_name(Some(&data)).unwrap();
-    let mut session = BufReader::new(pipe::connect(&name, 200).unwrap().unwrap());
+    let mut session = BufReader::new(pipe::connect(&name, CONNECT_WAIT_MS).unwrap().unwrap());
     writeln!(
         session.get_mut(),
         "{}",
@@ -752,7 +756,7 @@ fn legacy_bridge_can_still_call_tools() {
         serde_json::from_str::<Reply>(&line).unwrap(),
         Reply::Welcome { protocol: 1 }
     ));
-    let mut call = BufReader::new(pipe::connect(&name, 200).unwrap().unwrap());
+    let mut call = BufReader::new(pipe::connect(&name, CONNECT_WAIT_MS).unwrap().unwrap());
     writeln!(
         call.get_mut(),
         "{}",
