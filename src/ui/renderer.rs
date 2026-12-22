@@ -257,6 +257,12 @@ impl Controller {
         }
     }
 
+    /// Leaves every window closed at startup; the tray icon opens the active mode.
+    pub(super) fn start_in_tray(&self) {
+        self.set_on_screen(Surface::Full, false);
+        log::info!("started in the system tray");
+    }
+
     /// Shows a window; the first one is guarded and ends RunBay when it cannot be shown.
     pub(super) fn show_native(&self, surface: Surface) {
         let first = self.renderer.first.replace(false);

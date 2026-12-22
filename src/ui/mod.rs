@@ -46,7 +46,7 @@ use crate::{ActionButton, AppRow, MainWindow, RunRow};
 pub struct Options {
     /// The data folder.
     pub data_dir: PathBuf,
-    /// Started with Windows (`--autostart`).
+    /// Started by Windows or an agent (`--autostart`), not by the user.
     pub autostart: bool,
     /// Development option for tests: serve the pipe without a window.
     pub headless: bool,
@@ -175,7 +175,18 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
         .context("cannot start the pipe server")?;
 
     if profiles.error().is_none() {
-        controller.show_window();
+        let start_minimized = controller.settings().read().unwrap().start_minimized;
+        let has_tray = controller.tray.borrow().is_some();
+        if starts_in_tray(
+            options.autostart,
+            start_minimized,
+            has_tray,
+            choice.fallback,
+        ) {
+            controller.start_in_tray();
+        } else {
+            controller.show_window();
+        }
     }
     if choice.fallback {
         controller.explain_fallback();
@@ -199,6 +210,17 @@ pub fn run(options: Options, listener: PipeListener) -> Result<()> {
     shown.context("RunBay cannot draw its window")?;
     controller.renderer.finished();
     Ok(())
+}
+
+/// Whether RunBay starts without a window. A start by the user always shows one, and so
+/// does a start that has something to explain or no tray icon to open RunBay from.
+fn starts_in_tray(
+    autostart: bool,
+    start_minimized: bool,
+    has_tray: bool,
+    renderer_fallback: bool,
+) -> bool {
+    autostart && start_minimized && has_tray && !renderer_fallback
 }
 
 fn handle_connection(host: &Arc<Host>, pipe: crate::ipc::pipe::PipeFile) {
@@ -1298,5 +1320,25 @@ impl Controller {
         let _mutation = store.app_mutation();
         self.report(self.store().delete_app(&id));
         self.reload_apps();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_automatic_start_with_a_tray_icon_stays_without_a_window() {
+        assert!(starts_in_tray(true, true, true, false));
+        assert!(
+            !starts_in_tray(false, true, true, false),
+            "started by the user"
+        );
+        assert!(
+            !starts_in_tray(true, false, true, false),
+            "the setting is off"
+        );
+        assert!(!starts_in_tray(true, true, false, false), "no tray icon");
+        assert!(!starts_in_tray(true, true, true, true), "a message to show");
     }
 }

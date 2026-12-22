@@ -328,6 +328,11 @@ fn agent_can_manage_and_run_apps() {
     assert!(!err);
     assert_eq!(settings["taskbarFull"], false);
     assert_eq!(settings["taskbarCompact"], false);
+    assert_eq!(settings["startMinimized"], false);
+    let (err, settings) = client.call("update_settings", json!({ "start_minimized": true }));
+    assert!(!err);
+    assert_eq!(settings["startMinimized"], true);
+    assert_eq!(settings["autostart"], false);
 
     // History on disk records the agent.
     let index = std::fs::read_to_string(

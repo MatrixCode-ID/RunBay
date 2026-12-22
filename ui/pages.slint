@@ -182,6 +182,7 @@ export global SettingsBridge {
     in-out property <int> renderer-index;
     in-out property <string> renderer-hint;
     in-out property <bool> autostart;
+    in-out property <bool> start-minimized;
     in-out property <int> icon-size-index;
     in-out property <bool> top-compact;
     in-out property <bool> top-icon;
@@ -1389,6 +1390,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <int> theme-index <=> SettingsBridge.theme-index;
     in-out property <int> console-theme-index <=> SettingsBridge.console-theme-index;
     in-out property <bool> autostart <=> SettingsBridge.autostart;
+    in-out property <bool> start-minimized <=> SettingsBridge.start-minimized;
     in-out property <int> icon-size-index <=> SettingsBridge.icon-size-index;
     in-out property <bool> top-compact <=> SettingsBridge.top-compact;
     in-out property <bool> top-icon <=> SettingsBridge.top-icon;
@@ -1723,6 +1725,18 @@ export component SettingsPage inherits Rectangle {
                                             focused(y, height) => { root.reveal-control(y, height); }
                                             accessible-label: "Load with Windows";
                                             checked <=> autostart;
+                                            toggled => {
+                                                root.changed();
+                                            }
+                                        }
+                                    }
+                                    SettingsRow {
+                                        label: "Start minimized";
+                                        hint: "Stays in the system tray when Windows or an agent starts RunBay.";
+                                        ToggleSwitch {
+                                            focused(y, height) => { root.reveal-control(y, height); }
+                                            accessible-label: "Start minimized";
+                                            checked <=> start-minimized;
                                             toggled => {
                                                 root.changed();
                                             }

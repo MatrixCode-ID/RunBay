@@ -53,7 +53,8 @@ To install by hand instead:
    [release](https://github.com/MatrixCode-ID/RunBay/releases).
 2. Put it in a folder you can write to, e.g. `C:\Tools\RunBay\`. RunBay creates
    its `data\` folder next to the executable; there is no installer.
-3. Start it. Use **Settings → Load with Windows** to start it at sign-in.
+3. Start it. Use **Settings → Load with Windows** to start it at sign-in,
+   and **Start minimized** to keep it in the system tray then.
 
 RunBay then updates itself: it checks GitHub Releases on startup and every 6
 hours, downloads and verifies a new version in the background, and installs it

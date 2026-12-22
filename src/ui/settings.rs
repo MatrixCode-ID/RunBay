@@ -99,6 +99,7 @@ impl Controller {
             ThemePref::Dark => 2,
         });
         g.set_autostart(s.autostart);
+        g.set_start_minimized(s.start_minimized);
         g.set_icon_size_index(match s.icon_size {
             IconSize::Small => 0,
             IconSize::Medium => 1,
@@ -157,6 +158,7 @@ impl Controller {
             _ => Renderer::Hardware,
         };
         s.autostart = g.get_autostart();
+        s.start_minimized = g.get_start_minimized();
         s.icon_size = match g.get_icon_size_index() {
             0 => IconSize::Small,
             2 => IconSize::Large,

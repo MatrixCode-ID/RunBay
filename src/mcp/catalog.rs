@@ -450,6 +450,7 @@ pub const TOOLS: &[ToolDef] = &[
                     "console_theme": { "type": "string", "enum": ["follow", "light", "dark"] },
                     "renderer": { "type": "string", "enum": ["hardware", "software"], "description": "How windows are drawn. Applies after RunBay restarts; this call never restarts it." },
                     "autostart": { "type": "boolean" },
+                    "start_minimized": { "type": "boolean", "description": "Stay in the system tray when Windows or an agent starts RunBay." },
                     "icon_size": { "type": "string", "enum": ["small", "medium", "large"] },
                     "always_on_top_compact": { "type": "boolean" },
                     "always_on_top_icon": { "type": "boolean" },

@@ -108,11 +108,14 @@ fn run(options: ui::Options, custom_data_dir: bool, updated: bool) -> anyhow::Re
     match pipe::PipeServer::bind(&name) {
         Ok(listener) => ui::run(options, listener),
         Err(bind_error) => {
-            if ipc::activate_running_instance(&name)? {
-                Ok(())
+            // Windows and an agent may both start RunBay at sign-in; the later start must
+            // not open the window of an instance that stays in the tray.
+            let running = if options.autostart {
+                ipc::is_instance_running(&name)?
             } else {
-                Err(bind_error)
-            }
+                ipc::activate_running_instance(&name)?
+            };
+            if running { Ok(()) } else { Err(bind_error) }
         }
     }
 }

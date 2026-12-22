@@ -34,7 +34,7 @@ and stores the output of every run.
 | System tray | Yes |
 | Exiting while actions are running | **Ask**: stop all and exit, or cancel |
 | Theme | Follows Windows; can be forced to Light/Dark |
-| Load with Windows | Optional; on startup returns to the **last mode and position** |
+| Load with Windows | Optional; on startup returns to the **last mode and position**, or stays in the tray with **Start minimized** |
 | App icon | Image file **png / ico / svg**, copied into the data folder |
 | App/action configuration | Working directory (per app, overridable per action), environment variables (per app, overridable per action), app order and groups |
 | Notifications | **Badges** only (success/failed/running), no Windows toasts |
@@ -771,8 +771,8 @@ Groups by category:
 
 - Appearance: Interface (application and console themes), Floating window (icon size and
   Compact/Icon always-on-top), Taskbar (Full/Compact), Output (line limit).
-- Startup & data: Load with Windows is global. Load last profile is the initial
-  startup mode. Set default profile designates a local registration by ID.
+- Startup & data: Load with Windows and Start minimized are global. Load last
+  profile is the initial startup mode. Set default profile designates a local registration by ID.
   The name Default is independent of startup designation. Data folders are
   managed in Profiles.
 - Profiles: select a profile and explicitly Set as active, search names,
@@ -834,6 +834,7 @@ in sync with this button.
 | Console theme | Follow UI (Light / Dark / Follow UI); saved globally as `consoleTheme` |
 | Rendering | Hardware (Hardware / Software); saved globally as `renderer`, applies after a restart |
 | Load with Windows | Off |
+| Start minimized | Off; saved globally as `startMinimized` |
 | Floating icon size | Medium |
 | Always on top (Compact / Icon) | Off / On |
 | Taskbar icon (Full / Compact) | On / On; saved as `taskbarFull` / `taskbarCompact` |
@@ -935,6 +936,12 @@ Unregister-only is available for a missing folder.
 with the `--autostart` argument; turning it off removes the value. With
 `--autostart`, RunBay opens the last mode and position.
 
+**Start minimized** keeps every window closed when RunBay starts with `--autostart`,
+which Windows and the MCP bridge (§15.1) use; only the tray icon appears, and it opens
+the last mode and position. Starting RunBay yourself always opens the window. So does a
+start that cannot open its profile, that fell back to Software rendering, or that has no
+tray icon. MCP `update_settings` accepts `start_minimized`.
+
 ## 9. System tray
 
 - Tray icon with the aggregated badge.
@@ -960,8 +967,9 @@ with the `--autostart` argument; turning it off removes the value. With
 ## 10. Single instance
 
 Only one instance per user. Starting RunBay again focuses the window of the
-running instance and exits. The instance is found through its named pipe, which
-also serves the MCP bridge (§15.1).
+running instance and exits; a start with `--autostart` exits without showing it.
+The instance is found through its named pipe, which also serves the MCP bridge
+(§15.1).
 
 Standard launches keep the normal per-user pipe across profile changes. The GUI
 selects its startup profile from the Registry. The bridge uses its stable

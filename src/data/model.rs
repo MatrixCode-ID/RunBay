@@ -556,6 +556,8 @@ pub struct Settings {
     pub renderer: Renderer,
     /// Load with Windows.
     pub autostart: bool,
+    /// Stay in the tray when Windows or an agent starts RunBay.
+    pub start_minimized: bool,
     /// Floating icon size.
     pub icon_size: IconSize,
     /// Always on top in Compact mode.
@@ -586,6 +588,7 @@ impl Default for Settings {
             console_theme: ConsoleThemePref::Follow,
             renderer: Renderer::Hardware,
             autostart: false,
+            start_minimized: false,
             icon_size: IconSize::Medium,
             always_on_top_compact: false,
             always_on_top_icon: true,
@@ -625,6 +628,8 @@ pub struct GlobalSettings {
     pub renderer: Renderer,
     /// Load with Windows.
     pub autostart: bool,
+    /// Stay in the tray when Windows or an agent starts RunBay.
+    pub start_minimized: bool,
     /// Floating icon size.
     pub icon_size: IconSize,
     /// Always on top in Compact mode.
@@ -650,6 +655,7 @@ impl From<&Settings> for GlobalSettings {
             console_theme: settings.console_theme,
             renderer: settings.renderer,
             autostart: settings.autostart,
+            start_minimized: settings.start_minimized,
             icon_size: settings.icon_size,
             always_on_top_compact: settings.always_on_top_compact,
             always_on_top_icon: settings.always_on_top_icon,
@@ -705,6 +711,7 @@ impl Settings {
             console_theme: global.console_theme,
             renderer: global.renderer,
             autostart: global.autostart,
+            start_minimized: global.start_minimized,
             icon_size: global.icon_size,
             always_on_top_compact: global.always_on_top_compact,
             always_on_top_icon: global.always_on_top_icon,

@@ -1706,6 +1706,9 @@ fn update_settings(host: &ToolHost<'_>, agent: &str, args: &Value) -> Result<Val
     if let Some(v) = opt_bool(args, "autostart") {
         s.autostart = v;
     }
+    if let Some(v) = opt_bool(args, "start_minimized") {
+        s.start_minimized = v;
+    }
     if let Some(v) = parse::<IconSize>(args, "icon_size")? {
         s.icon_size = v;
     }

@@ -33,6 +33,11 @@ pub fn activate_running_instance(name: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Whether an instance is running, without showing its window.
+pub fn is_instance_running(name: &str) -> Result<bool> {
+    Ok(pipe::connect(name, 2000)?.is_some())
+}
+
 /// Reads the first line of a connection and parses it as [`Hello`].
 pub fn read_hello(reader: &mut impl BufRead) -> Result<Option<Hello>> {
     let mut line = String::new();
