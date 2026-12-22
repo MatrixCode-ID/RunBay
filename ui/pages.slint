@@ -31,6 +31,9 @@ export struct HistoryRow {
     duration: string,
     selected: bool,
     single-use: bool,
+    pipeline: bool,
+    // Progress or result of the steps of a pipeline, otherwise "".
+    steps: string,
 }
 
 export global EditorBridge {
@@ -2107,7 +2110,7 @@ export component HistoryFlyout inherits Rectangle {
             vertical-stretch: 1;
             for row[index] in rows: KeyboardRow {
                 focus-request: root.row-focus == index;
-                accessible-label: row.title + " " + row.status;
+                accessible-label: row.title + " " + row.status + (row.steps == "" ? "" : ", " + row.steps);
                 activated => { root.open-run(row.run-id); }
                 moved(delta) => {
                     root.row-focus = clamp(index + delta, 0, root.rows.length - 1);
@@ -2143,12 +2146,27 @@ export component HistoryFlyout inherits Rectangle {
                         accessible-role: text;
                         accessible-label: "Single-use action";
                     }
+                    if row.pipeline: Image {
+                        source: Icons.account-tree;
+                        colorize: Theme.on-surface-variant;
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        accessible-role: text;
+                        accessible-label: "Pipeline";
+                    }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 2px;
                         Text {
                             text: row.title;
                             color: Theme.on-surface;
+                            overflow: elide;
+                        }
+                        if row.steps != "": Text {
+                            text: row.steps;
+                            color: Theme.on-surface-variant;
+                            font-size: Theme.body-small;
                             overflow: elide;
                         }
                         HorizontalLayout {

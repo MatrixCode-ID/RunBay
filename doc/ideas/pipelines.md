@@ -1,8 +1,8 @@
 # Pipelines (chained runs)
 
 - **Date:** 2026-12-22
-- **Status:** planned
-- **Plan:** [pipelines](../../plan/unexecuted/pipelines.md)
+- **Status:** planned — implemented 2026-12-22
+- **Plan:** [pipelines](../../plan/executed/pipelines.md)
 
 ## Context
 

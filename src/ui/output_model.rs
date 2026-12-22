@@ -21,6 +21,10 @@ pub(super) struct OutputModel {
 #[derive(Default)]
 struct View {
     selection: Selection,
+    /// The run index of the next line, counting lines of other steps too.
+    next: u64,
+    /// Only lines of this pipeline step (from 1) are kept, or all lines for 0.
+    step: u8,
     /// The style at the end of the last line.
     style: Style,
     /// The length of the longest line so far.
@@ -28,9 +32,19 @@ struct View {
 }
 
 impl OutputModel {
+    /// Keeps only lines of a pipeline step (from 1), or all lines for 0. The caller resets
+    /// the view and appends the lines again.
+    pub(super) fn show_step(&self, step: u8) {
+        self.view.borrow_mut().step = step;
+    }
+
     /// Empties the view for another run whose first line has the index `first`.
     pub(super) fn reset(&self, first: u64) {
-        let mut view = View::default();
+        let mut view = View {
+            next: first,
+            step: self.view.borrow().step,
+            ..View::default()
+        };
         view.selection.reset(first);
         self.view.replace(view);
         self.notify.reset();
@@ -49,7 +63,7 @@ impl OutputModel {
 
     /// The run index of the next line.
     pub(super) fn next(&self) -> u64 {
-        self.view.borrow().selection.next()
+        self.view.borrow().next
     }
 
     /// The length of the longest line so far.
@@ -59,12 +73,14 @@ impl OutputModel {
 
     /// Appends lines and keeps the last `limit` ones.
     pub(super) fn append(&self, lines: &[OutputLine], limit: usize) {
-        let (before, dropped, changed) = {
+        let (before, added, dropped, changed) = {
             let mut view = self.view.borrow_mut();
             let view = &mut *view;
             let (before, first) = (view.selection.len(), view.selection.first());
             let range = view.selection.range();
-            for line in lines {
+            view.next += lines.len() as u64;
+            let step = view.step;
+            for line in lines.iter().filter(|line| step == 0 || line.step == step) {
                 let start = view.style;
                 let columns = view
                     .style
@@ -75,9 +91,10 @@ impl OutputModel {
                 view.columns = view.columns.max(columns);
                 view.selection.push(line, start, columns);
             }
+            let added = view.selection.len() - before;
             view.selection.trim(limit);
             let dropped = (view.selection.first() - first) as usize;
-            (before, dropped, view.selection.changed_rows(range))
+            (before, added, dropped, view.selection.changed_rows(range))
         };
         if before == 0 {
             self.notify.reset();
@@ -85,8 +102,8 @@ impl OutputModel {
         }
         // The list moves its first visible row with every notification. Adding before
         // removing keeps the scroll position even when all earlier lines are dropped.
-        if !lines.is_empty() {
-            self.notify.row_added(before, lines.len());
+        if added > 0 {
+            self.notify.row_added(before, added);
         }
         if dropped > 0 {
             self.notify.row_removed(0, dropped);

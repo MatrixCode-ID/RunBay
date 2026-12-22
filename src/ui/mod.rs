@@ -17,6 +17,7 @@ mod profiles;
 mod renderer;
 mod selection;
 mod settings;
+mod steps;
 mod updates;
 #[cfg(test)]
 mod window_tests;
@@ -240,6 +241,10 @@ struct State {
     /// The run shown in the output panel.
     displayed: Option<String>,
     output: Rc<output_model::OutputModel>,
+    /// The step list beside the output.
+    steps: steps::StepPanel,
+    /// Steps of finished pipeline runs by run id (cache).
+    stored_steps: HashMap<String, Arc<Vec<crate::data::StepRecord>>>,
     selection_click: Option<(std::time::Instant, bool, i32, i32, u8)>,
     /// A request waiting for the "ask" dialog.
     pending_ask: Option<RunRequest>,
@@ -760,42 +765,40 @@ impl Controller {
 
     /// Shows the output of a run (live when active) in the output panel.
     fn display(&self, run_id: Option<String>) {
-        let output = {
+        let log = run_id
+            .as_deref()
+            .filter(|id| self.manager().find(id).is_none())
+            .and_then(|id| self.find_record(id))
+            .map(|(_, path)| path);
+        {
             let mut st = self.state.borrow_mut();
-            st.displayed = run_id.clone();
-            st.displayed_log = None;
-            st.output.clone()
-        };
-        output.reset(0);
-        self.ui().set_output_columns(0);
-        if let Some(id) = &run_id {
-            if let Some(run) = self.manager().find(id) {
-                let (first, lines) = run.lines();
-                output.reset(first);
-                self.append_lines(&lines);
-            } else if let Some((record, path)) = self.find_record(id) {
-                let _ = record;
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => {
-                        let lines: Vec<OutputLine> = text
-                            .lines()
-                            .map(|l| OutputLine {
-                                text: l.to_string(),
-                                stderr: false,
-                                step: 0,
-                            })
-                            .collect();
-                        let limit = self.settings().read().unwrap().output_line_limit as usize;
-                        let skip = lines.len().saturating_sub(limit);
-                        output.reset(skip as u64);
-                        self.append_lines(&lines[skip..]);
-                    }
-                    Err(e) => self.snackbar(format!("cannot read {}: {e}", path.display())),
-                }
-                self.state.borrow_mut().displayed_log = Some(path);
-            }
+            st.displayed = run_id;
+            st.displayed_log = log;
+            st.steps.selected = 0;
         }
+        self.load_output();
         self.refresh_header();
+    }
+
+    /// Fills the output panel with the shown step of the displayed run.
+    fn load_output(&self) {
+        let (output, run_id, step) = {
+            let st = self.state.borrow();
+            (st.output.clone(), st.displayed.clone(), st.steps.selected)
+        };
+        let limit = self.settings().read().unwrap().output_line_limit.max(100) as usize;
+        let (first, lines) = run_id
+            .map(|id| self.output_lines(&id, step, limit))
+            .transpose()
+            .unwrap_or_else(|error| {
+                self.snackbar(format!("{error:#}"));
+                None
+            })
+            .unwrap_or_default();
+        output.show_step(step);
+        output.reset(first);
+        self.ui().set_output_columns(0);
+        self.append_lines(&lines);
         self.refresh_selection(false);
         self.ui()
             .set_output_generation(self.ui().get_output_generation().wrapping_add(1));
@@ -894,6 +897,7 @@ impl Controller {
         ui.set_output_agent(agent.into());
         ui.set_output_has_log(has_log);
         ui.set_output_run_id(displayed.clone().unwrap_or_default().into());
+        self.refresh_steps(false);
 
         let mut tabs: Vec<RunRow> = self
             .manager()
@@ -1218,7 +1222,20 @@ impl Controller {
     }
 
     fn copy_output(&self) {
+        let (displayed, step) = {
+            let st = self.state.borrow();
+            (st.displayed.clone(), st.steps.selected)
+        };
         let text = match self.displayed_run() {
+            _ if step != 0 => displayed
+                .and_then(|id| self.output_lines(&id, step, usize::MAX).ok())
+                .unwrap_or_default()
+                .1
+                .iter()
+                .filter(|line| line.step == step)
+                .map(|line| crate::ansi::strip(&line.text))
+                .collect::<Vec<_>>()
+                .join("\r\n"),
             Some(run) => run
                 .lines()
                 .1

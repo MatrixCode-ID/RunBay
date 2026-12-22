@@ -585,6 +585,7 @@ impl Controller {
             state.undo = None;
             state.confirmations.clear();
             state.popup = PopupState::default();
+            state.stored_steps.clear();
             state.snackbar_generation = state.snackbar_generation.wrapping_add(1);
         }
         ui.set_ask_visible(false);

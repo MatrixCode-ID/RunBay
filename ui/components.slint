@@ -3,7 +3,7 @@
 import { ProfileBridge } from "types.slint";
 import { Theme, Icons } from "theme.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { OutputRow, ActionTreeRow, ActionTreeBridge, AppRow, AppDrag } from "types.slint";
+import { OutputRow, StepsView, ActionTreeRow, ActionTreeBridge, AppRow, AppDrag } from "types.slint";
 
 // Shared keyboard focus indicator. List rows use an inward offset of -3px.
 export component FocusRing inherits Rectangle {
@@ -850,6 +850,11 @@ export global OutputBridge {
     in-out property <int> full-focus: -1;
     in-out property <int> popup-focus: -1;
     in-out property <int> popup-generation;
+    callback select-step(bool, int);
+    in-out property <StepsView> full-steps;
+    in-out property <StepsView> popup-steps;
+    // Requested width of the step list, kept while a window or popup is reopened.
+    in-out property <length> steps-width: 240px;
 }
 
 // Virtualized ANSI spans, with selection drawn behind their original colors.
@@ -1177,7 +1182,9 @@ export component StatusBadge inherits Rectangle {
     in property <string> tooltip: status == "running" ? (busy ? "Working" : "Application running")
         : status == "success" ? "Succeeded (exit code 0)"
         : status == "failed" ? "Failed (nonzero exit code)"
-        : status == "stopped" ? "Stopped" : status;
+        : status == "stopped" ? "Stopped"
+        : status == "pending" ? "Not started"
+        : status == "skipped" ? "Skipped" : status;
     in property <brush> busy-color: agent ? Theme.tertiary : Theme.primary;
     in property <brush> lamp-color: agent ? Theme.tertiary : Theme.success;
     in property <color> lamp-outline: Theme.surface;
@@ -1206,7 +1213,22 @@ export component StatusBadge inherits Rectangle {
         border-width: 1px;
         border-color: lamp-outline;
     }
-    if status != "running" || busy: Image {
+    // Steps that did not run: an empty circle, with a bar when it was skipped.
+    if status == "pending" || status == "skipped": Rectangle {
+        width: size * 0.8;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        border-width: 1.5px;
+        border-color: Theme.outline;
+        if status == "skipped": Rectangle {
+            width: parent.width * 0.5;
+            height: 1.5px;
+            background: Theme.outline;
+        }
+    }
+    if status != "pending" && status != "skipped" && (status != "running" || busy): Image {
         width: size;
         height: size;
         x: (root.width - self.width) / 2;

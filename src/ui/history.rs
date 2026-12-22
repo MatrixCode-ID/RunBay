@@ -141,23 +141,29 @@ impl Controller {
                         *single == r.single_use && name == action_name
                     }) && status_filter.is_none_or(|f| f == r.status)
                         && source_filter.is_none_or(|f| f == r.source);
-                    keep.then(|| HistoryRow {
-                        run_id: r.run_id.clone().into(),
-                        title: format!("{app_name} · {action_name}").into(),
-                        status: r.status.as_str().into(),
-                        busy: self
-                            .manager()
-                            .find(&r.run_id)
-                            .is_some_and(|run| run.info().is_busy()),
-                        agent: r.agent.clone().unwrap_or_default().into(),
-                        time: convert::time_label(&r.start).into(),
-                        duration: r
-                            .end
-                            .map(|end| convert::duration_label(end - r.start))
-                            .unwrap_or_default()
-                            .into(),
-                        selected: displayed.as_deref() == Some(r.run_id.as_str()),
-                        single_use: r.single_use,
+                    keep.then(|| {
+                        let run = self.manager().find(&r.run_id);
+                        let steps = match &run {
+                            Some(run) => run.info().steps,
+                            None => self.stored_steps(r, &self.store().history(app_id).log_path(r)),
+                        };
+                        HistoryRow {
+                            run_id: r.run_id.clone().into(),
+                            title: format!("{app_name} · {action_name}").into(),
+                            status: r.status.as_str().into(),
+                            busy: run.is_some_and(|run| run.info().is_busy()),
+                            agent: r.agent.clone().unwrap_or_default().into(),
+                            time: convert::time_label(&r.start).into(),
+                            duration: r
+                                .end
+                                .map(|end| convert::duration_label(end - r.start))
+                                .unwrap_or_default()
+                                .into(),
+                            selected: displayed.as_deref() == Some(r.run_id.as_str()),
+                            single_use: r.single_use,
+                            pipeline: r.pipeline,
+                            steps: super::steps::summary(&steps).into(),
+                        }
                     })
                 })
                 .take(MAX_ROWS)

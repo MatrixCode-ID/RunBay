@@ -260,18 +260,17 @@ pub fn run_row(info: &RunInfo, displayed: Option<&str>, tab: bool) -> RunRow {
 }
 
 /// The running steps of a pipeline, such as `2/5: Lint`; empty when no step is running.
-pub fn step_progress(info: &RunInfo) -> String {
+pub fn step_progress(steps: &[crate::data::StepRecord]) -> String {
     let running = |step: &&crate::data::StepRecord| step.status == Some(RunStatus::Running);
-    let Some(first) = info.steps.iter().position(|step| running(&step)) else {
+    let Some(first) = steps.iter().position(|step| running(&step)) else {
         return String::new();
     };
-    let names: Vec<_> = info
-        .steps
+    let names: Vec<_> = steps
         .iter()
         .filter(running)
         .map(|step| step.name.as_str())
         .collect();
-    format!("{}/{}: {}", first + 1, info.steps.len(), names.join(", "))
+    format!("{}/{}: {}", first + 1, steps.len(), names.join(", "))
 }
 
 /// The state of one action's button, for cards and the editor. `active` holds the runs of
@@ -294,7 +293,7 @@ pub fn button_state(app_id: &str, action: &ActionDef, active: &[RunInfo]) -> Act
         .collect();
     let mut notes: Vec<String> = own
         .iter()
-        .map(|info| step_progress(info))
+        .map(|info| step_progress(&info.steps))
         .filter(|progress| !progress.is_empty())
         .collect();
     notes.extend(hosts.iter().map(|info| {

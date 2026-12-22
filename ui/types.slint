@@ -72,6 +72,34 @@ export struct StageRow {
     warning: string,
 }
 
+// An entry in the step list of a pipeline run.
+export struct StepRow {
+    // Number of the step from 1, 0 for all steps, or -1 for the header of a parallel group.
+    step: int,
+    // The step belongs to the group above it.
+    nested: bool,
+    name: string,
+    detail: string,
+    // As in run rows, or "pending" and "skipped".
+    status: string,
+    // Start in Clock seconds, for the live elapsed time while running.
+    started: int,
+    // Final duration; empty while running or not started.
+    duration: string,
+}
+
+// The steps of the run in an output view. Runs without steps have no rows.
+export struct StepsView {
+    rows: [StepRow],
+    // The same without group headers, indexed by step number, for the narrow form.
+    labels: [string],
+    details: [string],
+    indents: [int],
+    selected: int,
+    selected-row: int,
+    agent: bool,
+}
+
 // A run listed below its app in the navigation, or in a tab strip.
 export struct RunRow {
     run-id: string,

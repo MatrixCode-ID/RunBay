@@ -55,6 +55,7 @@ pub(super) enum Surface {
 pub struct PopupState {
     pub run_id: Option<String>,
     pub(super) output: Rc<super::output_model::OutputModel>,
+    pub(super) steps: super::steps::StepPanel,
     /// Changes whenever another run is opened.
     pub generation: i32,
 }
@@ -426,40 +427,35 @@ impl Controller {
                         .map(|r| r.run_id.clone())
                 })
         });
-        let limit = self.settings().read().unwrap().output_line_limit.max(100) as usize;
-        let (first, lines): (u64, Vec<OutputLine>) = match &run_id {
-            Some(id) => match self.manager().find(id) {
-                Some(run) => run.lines(),
-                None => self
-                    .find_record(id)
-                    .and_then(|(_, path)| std::fs::read_to_string(path).ok())
-                    .map(|text| {
-                        let all: Vec<&str> = text.lines().collect();
-                        let first = all.len().saturating_sub(limit);
-                        let lines = all[first..]
-                            .iter()
-                            .map(|line| OutputLine {
-                                text: (*line).to_string(),
-                                stderr: false,
-                                step: 0,
-                            })
-                            .collect();
-                        (first as u64, lines)
-                    })
-                    .unwrap_or_default(),
-            },
-            None => (0, Vec::new()),
-        };
-        let output = {
+        {
             let mut st = self.state.borrow_mut();
             st.popup.run_id = run_id;
-            st.popup.generation = st.popup.generation.wrapping_add(1);
-            st.popup.output.clone()
+            st.popup.steps.selected = 0;
+        }
+        self.load_popup_output();
+        self.refresh_popup_header();
+    }
+
+    /// Fills the popup with the shown step of its run.
+    pub(super) fn load_popup_output(&self) {
+        let limit = self.settings().read().unwrap().output_line_limit.max(100) as usize;
+        let (output, run_id, step, generation) = {
+            let mut st = self.state.borrow_mut();
+            let popup = &mut st.popup;
+            popup.generation = popup.generation.wrapping_add(1);
+            (
+                popup.output.clone(),
+                popup.run_id.clone(),
+                popup.steps.selected,
+                popup.generation,
+            )
         };
+        let (first, lines) = run_id
+            .and_then(|id| self.output_lines(&id, step, limit).ok())
+            .unwrap_or_default();
+        output.show_step(step);
         output.reset(first);
         self.append_popup_lines(&lines);
-        self.refresh_popup_header();
-        let generation = self.state.borrow().popup.generation;
         self.each_mini_output(|bridge| bridge.set_popup_generation(generation));
     }
 
@@ -518,6 +514,7 @@ impl Controller {
             g.set_output_agent(agent.clone().into());
             g.set_output_run_id(run_id.clone().unwrap_or_default().into());
         });
+        self.refresh_steps(true);
     }
 
     /// Starts polling the mouse button after a press on the floating icon, so the icon

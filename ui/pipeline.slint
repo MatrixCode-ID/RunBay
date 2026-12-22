@@ -1,8 +1,9 @@
-// Pipeline controls: the stage list of the app editor.
+// Pipeline controls: the stage list of the app editor, and output with the steps of a run.
 
+import { ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { FocusRing, SymbolButton, TooltipContent } from "components.slint";
-import { StageRow } from "types.slint";
+import { Dropdown, FocusRing, OutputBridge, OutputView, PanelSplitter, StatusBadge, SymbolButton, TooltipContent } from "components.slint";
+import { Clock, OutputRow, StageRow, StepsView } from "types.slint";
 
 // Steps and parallel groups in run order. The icon of an entry is its drag handle; dropping
 // on a group header moves a step into the group. Alt+Up and Alt+Down do the same by keyboard.
@@ -199,5 +200,223 @@ export component StageList inherits Rectangle {
         width: root.width - 4px;
         height: 2px;
         background: Theme.primary;
+    }
+}
+
+// The steps of a run with their status. Selecting one filters the output beside it.
+component StepList inherits Rectangle {
+    in property <StepsView> steps;
+    callback selected(int);
+    private property <length> row-height: 44px;
+    private property <int> current: steps.selected-row;
+    // A click moves the focus without showing the ring.
+    private property <bool> keyboard;
+
+    function go-to(row: int, delta: int) {
+        // Group headers are skipped; one never follows another, and none is the last row.
+        let target = row > 0 && row < steps.rows.length && steps.rows[row].step < 0 ? row + delta : row;
+        if target >= 0 && target < steps.rows.length {
+            root.keyboard = true;
+            root.selected(steps.rows[target].step);
+        }
+    }
+    changed current => {
+        if current * row-height + list.content-y < 0px {
+            list.content-y = -current * row-height;
+        } else if (current + 1) * row-height + list.content-y > list.visible-height {
+            list.content-y = min(0px, list.visible-height - (current + 1) * row-height);
+        }
+    }
+
+    background: Theme.surface-container-low;
+    forward-focus: keys;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Pipeline steps";
+
+    keys := FocusScope {
+        x: 0px;
+        y: 0px;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.UpArrow { root.go-to(root.current - 1, -1); return accept; }
+            if event.text == Key.DownArrow { root.go-to(root.current + 1, 1); return accept; }
+            if event.text == Key.Home { root.go-to(0, 1); return accept; }
+            if event.text == Key.End { root.go-to(root.steps.rows.length - 1, -1); return accept; }
+            return reject;
+        }
+    }
+    list := ListView {
+        x: 4px;
+        y: 4px;
+        width: root.width - 8px;
+        height: root.height - 8px;
+        for row[index] in root.steps.rows: Rectangle {
+            private property <bool> is-selected: index == root.current;
+            private property <string> time: Clock.duration(row.status, row.started, row.duration);
+            height: root.row-height;
+            border-radius: 10px;
+            background: is-selected ? Theme.secondary-container
+                : touch.has-hover ? Theme.surface-container-high : transparent;
+            accessible-role: list-item;
+            accessible-label: row.name + ", " + row.detail + (row.status == "" ? "" : ", " + badge.tooltip);
+            accessible-item-selected: is-selected;
+            accessible-item-index: index;
+            accessible-action-default => { if row.step >= 0 { root.selected(row.step); } }
+
+            if row.nested: Rectangle {
+                x: 16px;
+                y: 0px;
+                width: 2px;
+                height: parent.height;
+                background: Theme.outline-variant;
+            }
+            touch := TouchArea {
+                enabled: row.step >= 0;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => {
+                    root.keyboard = false;
+                    keys.focus();
+                    root.selected(row.step);
+                }
+            }
+            HorizontalLayout {
+                padding-left: row.nested ? 28px : 8px;
+                padding-right: 8px;
+                spacing: 8px;
+                Rectangle {
+                    width: 18px;
+                    if row.step < 0: Image {
+                        source: Icons.call-split;
+                        colorize: Theme.on-surface-variant;
+                        width: 18px;
+                        height: 18px;
+                    }
+                    badge := StatusBadge {
+                        status: row.status;
+                        busy: true;
+                        agent: root.steps.agent;
+                        size: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: row.name;
+                        color: is-selected ? Theme.on-secondary-container : Theme.on-surface;
+                        font-size: Theme.label-large;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: row.detail;
+                        color: Theme.on-surface-variant;
+                        font-size: Theme.body-small;
+                        overflow: elide;
+                    }
+                }
+                if time != "": Text {
+                    text: time;
+                    color: Theme.on-surface-variant;
+                    font-size: Theme.body-small;
+                    vertical-alignment: center;
+                }
+            }
+            FocusRing {
+                width: parent.width + 2 * self.offset;
+                height: parent.height + 2 * self.offset;
+                active: is-selected && keys.has-focus && root.keyboard;
+                radius: 10px;
+                offset: -3px;
+            }
+        }
+    }
+}
+
+// The output of a run. A pipeline run adds its steps: a list to the left, or a dropdown
+// above the output when there is little space.
+export component OutputPane inherits Rectangle {
+    in property <[OutputRow]> rows;
+    in property <int> columns;
+    in property <bool> popup;
+    in property <int> generation;
+    in property <length> radius;
+    in property <length> font-size: 13px;
+    in property <length> row-height: 18px;
+    in property <length> side-padding: 12px;
+    private property <StepsView> steps: popup ? OutputBridge.popup-steps : OutputBridge.full-steps;
+    private property <bool> has-steps: steps.rows.length > 0;
+    private property <bool> narrow: self.width < 560px;
+    private property <length> maximum-list-width: max(180px, self.width - 288px);
+    private property <length> list-width: clamp(OutputBridge.steps-width, 180px, maximum-list-width);
+    private property <length> left: has-steps && !narrow ? list-width + 8px : 0px;
+    private property <length> top: has-steps && narrow ? Theme.control-height + 8px : 0px;
+    forward-focus: view;
+
+    public function scroll-to-end() { view.scroll-to-end(); }
+
+    // Every position is explicit, so the content adds no size constraints.
+    Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.width - root.left;
+        height: root.height - root.top;
+        background: Theme.console-background;
+        border-radius: root.radius;
+        clip: true;
+        view := OutputView {
+            rows: root.rows;
+            columns: root.columns;
+            popup: root.popup;
+            generation: root.generation;
+            font-size: root.font-size;
+            row-height: root.row-height;
+            side-padding: root.side-padding;
+        }
+    }
+    if root.has-steps && !root.narrow: StepList {
+        x: 0px;
+        y: 0px;
+        width: root.list-width;
+        height: root.height;
+        border-radius: root.radius;
+        steps: root.steps;
+        selected(step) => { OutputBridge.select-step(root.popup, step); }
+    }
+    if root.has-steps && !root.narrow: PanelSplitter {
+        x: root.list-width;
+        y: 0px;
+        height: root.height;
+        background: transparent;
+        tooltip: "Resize the step list";
+        dragged(delta) => {
+            OutputBridge.steps-width = clamp(self.x + delta, 180px, root.maximum-list-width);
+        }
+    }
+    if root.has-steps && root.narrow: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: Theme.control-height;
+        StatusBadge {
+            x: 4px;
+            y: (parent.height - self.height) / 2;
+            status: root.steps.rows[root.steps.selected-row].status;
+            busy: true;
+            agent: root.steps.agent;
+        }
+        Dropdown {
+            x: 30px;
+            y: 0px;
+            width: parent.width - self.x;
+            accessible-label: "Pipeline step";
+            model: root.steps.labels;
+            option-details: root.steps.details;
+            option-indents: root.steps.indents;
+            current-index: root.steps.selected;
+            commit-selection: false;
+            selected-index(step) => { OutputBridge.select-step(root.popup, step); }
+        }
     }
 }

@@ -47,6 +47,12 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
+        bridge.on_select_step(move |popup, step| {
+            if let Some(controller) = weak.upgrade() {
+                controller.select_step(popup, step);
+            }
+        });
+        let weak = Rc::downgrade(self);
         bridge.on_cycle_console_theme(move || {
             if let Some(controller) = weak.upgrade() {
                 controller.cycle_console_theme();

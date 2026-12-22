@@ -2,7 +2,8 @@
 
 import { ListView, LineEdit, TextEdit, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ActionBar, HiddenRunChip, PanelSplitter, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, DialogFrame, PillButton, TooltipContent, OutputView, ConsoleThemeButton, TitleBar, MenuSurface, MenuEntry, Dropdown, TextField, AppName, ProfileSelector } from "components.slint";
+import { ActionBar, HiddenRunChip, PanelSplitter, SymbolButton, StatusBadge, AgentChip, Avatar, AppDragHandle, AppDropIndicator, DialogFrame, PillButton, TooltipContent, ConsoleThemeButton, TitleBar, MenuSurface, MenuEntry, Dropdown, TextField, AppName, ProfileSelector } from "components.slint";
+import { OutputPane } from "pipeline.slint";
 import { Span, OutputRow, ActionButton, RunRow, AppRow, HomeRow, Clock, AppDrag, ProfileBridge } from "types.slint";
 import { EditorPage, GroupBridge, GroupManagerPage, SettingsPage, HistoryFlyout, AboutDialog, AgentConnectionResult, SettingsBridge, ProfileDialog } from "pages.slint";
 
@@ -776,16 +777,12 @@ export component MainWindow inherits Window {
                         clicked => { root.clear-output(); }
                     }
                 }
-                Rectangle {
+                output-view := OutputPane {
                     vertical-stretch: 1;
-                    background: Theme.console-background;
-                    border-radius: Theme.corner-large;
-                    clip: true;
-                    output-view := OutputView {
-                        rows: root.output;
-                        columns: root.output-columns;
-                        generation: root.output-generation;
-                    }
+                    radius: Theme.corner-large;
+                    rows: root.output;
+                    columns: root.output-columns;
+                    generation: root.output-generation;
                 }
                 Rectangle { height: 12px; }
             }

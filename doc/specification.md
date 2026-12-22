@@ -409,6 +409,21 @@ app, RunBay shows a warning with **Stop and run**, **Run in parallel**, and
   treated as one column; wide-character handling is a known limitation, but a
   span after such characters still starts at its own column.
 - Output panel actions: Stop, Copy all, Open log file, Clear view.
+- **Pipeline steps**: the output of a pipeline run (§5.5) shows its steps in a list to
+  the left of the output, in Full and in the Compact/Icon output popups. The first row,
+  *All steps*, shows the progress (`2/5: Test`) or the result (`5 steps · 1 failed`) and
+  the output of the whole run. Each step shows its status, name, target, and duration;
+  steps of a parallel group are indented below a header.
+  - Selecting a step shows only its lines, also while they arrive. *Copy all* then copies
+    only those lines; the log file always holds the whole run. Opening a run starts with
+    *All steps*. The Full panel and the popup each keep their own selection.
+  - Up, Down, Home, and End select a step while the list has the focus.
+  - A splitter resizes the list between 180 px and what leaves 280 px for the output; it
+    starts at 240 px and keeps its width while the window exists. When the output area is
+    narrower than 560 px, a dropdown above the output replaces the list.
+  - For finished runs the steps come from the file next to the log (§4.2). A run without
+    that file shows the plain output.
+  - Step changes update only the rows that differ, so nothing redraws while idle.
 - A console theme icon button cycles **Follow UI → Light → Dark → Follow UI**
   independently of the application theme, with Auto, Sun, and Moon icons and a
   tooltip naming the current mode and next choice. The saved preference is
@@ -596,7 +611,9 @@ restored only after its native frame has been initialized.
   permits one selected chip; no selection means all, and clicking the selected
   chip clears it. Selected chips show an 18 px check. Internal indices retain
   0 = all and the existing status/source order. Selecting an entry opens its log
-  in Output; Up/Down selects and focuses adjacent entries.
+  in Output; Up/Down selects and focuses adjacent entries. Pipeline runs have the
+  `account_tree` mark and a line with their step progress or result, and open with their
+  step list (§5.3).
 - App menu: Edit, Move up, Move down, Open working directory, Open app data
   folder, Remove. (*Duplicate* is not in v1.)
 - **Version**: the RunBay version (e.g. `RunBay 1.0.0-alpha.1`) is always
@@ -625,7 +642,8 @@ controls even with a connected-agent indicator.
 - **Message icon per app**: opens a popup with the output of that app's last
   run, live while running, with Stop and Open in Full buttons. Its output uses
   the same selection, copying, and follow-mode controls as Full (§5.3), with the
-  configured on-screen line limit.
+  configured on-screen line limit. The steps of a pipeline run appear as a dropdown, or
+  as the list when the popup is at least 560 px wide.
 - Buttons: theme, always on top (pin), switch mode, Minimize, Close.
 - **Copy MCP setup** copies the Claude Desktop/Codex setup instructions (§15.1)
   directly from the Compact window.
@@ -648,7 +666,8 @@ controls even with a connected-agent indicator.
 - The aggregated badge is shown in a corner of the icon.
 - Action and Stop targets in the popup are 32 px square, matching Compact. Pipeline
   buttons behave as in Full.
-- The message icon opens the same selectable output popup as Compact (§5.3).
+- The message icon opens the same selectable output popup as Compact (§5.3), with the
+  step dropdown for pipeline runs.
 - Right-click: switch mode, always on top, icon size, Copy MCP setup instructions
   (§15.1), exit.
 
@@ -1042,6 +1061,9 @@ overload rendering.
   and Minimize, Maximize/Restore, or Close accessibility labels. Windows 11
   rounded corners are requested explicitly. Caption metrics follow layout and
   per-monitor DPI changes without idle polling.
+- Pipeline step lists use 44 px rows with 10 px corners, `secondary-container` for the
+  selected step, and the `call_split` symbol for parallel groups. Steps that have not
+  started show an empty circle, and skipped ones a circle with a bar.
 - UI icons (buttons, toolbars, menus, badges): **Material Symbols Rounded**
   (Google, Apache-2.0). Only the icons in use are added to the repository as SVG
   files, embedded at build time with `@image-url`, and tinted with theme tokens
@@ -1410,7 +1432,7 @@ Edit settings (confirmation in *Ask first*):
   icon (Material Symbols `smart_toy`) in the corner of the button, and the button plays its
   press animation as if pressed.
   A pipeline started by an agent also marks the button of the action its current step
-  uses, on that action's card.
+  uses, on that action's card. Its running steps use the tertiary color in the step list.
 - **Agent chip**: app cards, output tabs, and Action History entries of agent
   runs show a chip **"by <agent name>"**.
 - **Action tree**: active action rows keep their running and agent markers, and

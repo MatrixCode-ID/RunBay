@@ -1,7 +1,7 @@
 # Plan: Pipelines (chained runs)
 
 - **Date:** 2026-12-22
-- **Status:** Not executed.
+- **Status:** executed (2026-12-22)
 - **Idea:** [pipelines](../../doc/ideas/pipelines.md)
 - **Specification:** §3, §4, §4.1, §4.2, §4.3, §5.1, §5.2, §5.3, §6.1–6.3, §7,
   §8, §12, §15.3, §15.4, §16.
@@ -247,6 +247,21 @@ Phase 2:
 - With several running steps the tooltip lists them all: `2/5: Lint, Test`.
 - A step warning is shown as an icon with a tooltip, and as text for the selected step.
 
+Phase 3:
+
+- The output view keeps only the lines of the selected step and reads them again when the
+  selection changes. Lines of a group keep their `[<name>] ` prefix, as in the log.
+- *Copy all* copies the selected step; the log file always holds the whole run.
+- Every opened run starts with *All steps*, also when Compact hands it to Full. The Full
+  panel and the popup have separate selections.
+- The list and dropdown are one component, so a wide Compact popup also shows the list.
+  The dropdown marks the selected step with its status icon and lists no group headers.
+- The width of the list belongs to the session, like the other splitters.
+- Steps of finished runs are read once per run from the file next to the log.
+- After a run ends, the early lines of a long step come from the log, without the stderr
+  color, as for any run opened from history.
+- *Not started* and *Skipped* are drawn as circles, so no icon was added.
+
 ### Checks
 
 | Phase | Check | Run | Result |
@@ -256,9 +271,14 @@ Phase 2:
 | 1 | Claude MCP smoke | `20261222-090508-claude-mcp-check-7c47` | Not verified, see below |
 | 2 | fmt, clippy, all tests (107 unit, 26 in `tests/mcp.rs`) | `20261222-092709-pipelines-phase-2-check-a0db` | Passed |
 | 2 | Claude MCP smoke | `20261222-093001-claude-mcp-check-phase-2-32b9` | Not verified, same reason |
+| 3 | fmt, clippy, all tests (109 unit, 26 in `tests/mcp.rs`, 33 in `tests/runner.rs`) | `20261222-094332-pipelines-phase-3-check-938b` | Passed |
+| 3 | Claude MCP smoke | `20261222-094920-claude-mcp-check-phase-3-8ffa` | Not verified, same reason |
 
 The Claude MCP smoke stops before Claude Code contacts RunBay: Claude Code 2.1.353
 reports `Not checked (folder not trusted; run claude here)` for the new project folder
 the smoke creates. Trust is a user decision, so it was not set by the agent. The lifecycle
 Claude Code uses (no `initialize`) and the one Codex uses are both covered by
 `tests/mcp.rs`, which passed.
+
+The GUI was checked offscreen only; the pictures are in
+`../.artefacts/RunBay/gui/pipelines/`. The checklist in §7 is open for the user.
