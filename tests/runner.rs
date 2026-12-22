@@ -1076,8 +1076,18 @@ fn pipeline_steps_combine_target_pipeline_and_step_settings() {
     f.store().save_app(&app).unwrap();
     let run = f.finish(&app, "chain");
     let id = run.id();
-    let lines = texts(&run);
-    let line = |dir: &Path, rest: &str| format!("{}|{rest}", dir.display());
+    // Compare canonical paths: temp folders may be reported in their 8.3 short form.
+    let canonical = |dir: &Path| std::fs::canonicalize(dir).unwrap().display().to_string();
+    let lines: Vec<String> = texts(&run)
+        .into_iter()
+        .map(|text| match text.split_once('|') {
+            Some((dir, rest)) if Path::new(dir).is_dir() => {
+                format!("{}|{rest}", canonical(Path::new(dir)))
+            }
+            _ => text,
+        })
+        .collect();
+    let line = |dir: &Path, rest: &str| format!("{}|{rest}", canonical(dir));
     for expected in [
         line(
             &other_dir,
