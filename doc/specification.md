@@ -970,7 +970,8 @@ rendering, or has no tray icon. MCP `update_settings` accepts `start_minimized`.
 Only one instance per user. Starting RunBay again focuses the window of the
 running instance and exits; a start with `--autostart` exits without showing it.
 The instance is found through its named pipe, which also serves the MCP bridge
-(§15.1).
+(§15.1). The pipe opens its next instance before it hands over an accepted
+connection, so a running RunBay is always found.
 
 Standard launches keep the normal per-user pipe across profile changes. The GUI
 selects its startup profile from the Registry. The bridge uses its stable

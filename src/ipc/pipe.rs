@@ -213,6 +213,12 @@ impl PipeListener {
             let connected = overlapped(handle, None, |state, _| unsafe {
                 ConnectNamedPipe(handle, Some(state))
             });
+            // Open the next instance before this connection can end. Without any instance, a
+            // client would conclude that RunBay is not running.
+            match create_instance(&self.name, &self.sid, false) {
+                Ok(next) => self.next = Some(next),
+                Err(e) => log::error!("cannot create a pipe instance: {e:#}"),
+            }
             if let Err(e) = connected
                 && e.code() != ERROR_PIPE_CONNECTED.to_hresult()
             {
@@ -309,6 +315,27 @@ pub fn connect(name: &str, wait_ms: u32) -> Result<Option<PipeFile>> {
                 }
             }
             Err(_) => return Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client that disconnects at once must not leave the name without an instance:
+    /// the next client would conclude that RunBay is not running.
+    #[test]
+    fn listener_stays_reachable_after_clients_that_disconnect_at_once() {
+        let dir = std::env::temp_dir().join(format!("runbay-pipe-test-{}", std::process::id()));
+        let name = pipe_name(Some(&dir)).unwrap();
+        let listener = PipeServer::bind(&name).unwrap();
+        std::thread::spawn(move || listener.serve(drop));
+        for attempt in 0..5_000 {
+            assert!(
+                connect(&name, 10_000).unwrap().is_some(),
+                "no pipe instance at attempt {attempt}"
+            );
         }
     }
 }
