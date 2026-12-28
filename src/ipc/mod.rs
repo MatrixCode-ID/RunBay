@@ -1,8 +1,9 @@
 //! Inter-process communication between RunBay processes over the per-user named pipe.
 //!
-//! The pipe serves single instance activation and (from the MCP bridge) the versioned
-//! request/response protocol. Messages are JSON lines.
+//! The pipe serves single instance activation and (from the MCP bridge and the command
+//! line) the versioned request/response protocol. Messages are JSON lines.
 
+pub(crate) mod cli;
 pub mod host;
 pub mod pipe;
 pub mod protocol;
@@ -14,7 +15,7 @@ use anyhow::Result;
 
 pub use protocol::{Hello, Reply};
 
-/// Version of the internal pipe protocol; a bridge and GUI with different versions refuse
+/// Version of the internal pipe protocol; a client and GUI with different versions refuse
 /// to talk to each other.
 pub const PROTOCOL_VERSION: u32 = 1;
 

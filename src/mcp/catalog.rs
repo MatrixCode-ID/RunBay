@@ -203,7 +203,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "list_runs",
-        description: "Run history, newest first. Filter by app, action, status (running, success, failed, stopped, skipped), and source (ui, mcp).",
+        description: "Run history, newest first. Filter by app, action, status (running, success, failed, stopped, skipped), and source (ui, mcp, cli).",
         read_only: true,
         schema: || {
             object(
@@ -211,7 +211,7 @@ pub const TOOLS: &[ToolDef] = &[
                     "app_id": { "type": "string" },
                     "action_id": { "type": "string" },
                     "status": { "type": "string", "enum": ["running", "success", "failed", "stopped", "skipped"] },
-                    "source": { "type": "string", "enum": ["ui", "mcp"] },
+                    "source": { "type": "string", "enum": ["ui", "mcp", "cli"] },
                     "limit": { "type": "integer", "minimum": 1, "default": 50 }
                 }),
                 &[],

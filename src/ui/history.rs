@@ -119,6 +119,7 @@ impl Controller {
         let source_filter = match g.get_source_filter() {
             1 => Some(Source::Ui),
             2 => Some(Source::Mcp),
+            3 => Some(Source::Cli),
             _ => None,
         };
         let displayed = self.state.borrow().displayed.clone();

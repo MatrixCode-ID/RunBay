@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod chrome;
+pub mod console;
 pub mod dialogs;
 pub mod monitors;
 mod owner;

@@ -22,6 +22,7 @@ fn main() {
     let mut mcp = false;
     let mut updated = false;
     let mut custom_data_dir = false;
+    let mut command = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -45,26 +46,41 @@ fn main() {
                     custom_data_dir = true;
                 }
             }
+            _ if runbay::cli::is_command(&arg) => {
+                command = Some(
+                    std::iter::once(arg)
+                        .chain(args.by_ref())
+                        .collect::<Vec<_>>(),
+                );
+            }
             _ => {}
         }
     }
+    // Clients of a running instance start one with these options when there is none.
+    let client = || {
+        let data_dir = custom_data_dir.then_some(&options.data_dir);
+        let mut gui_args = runbay::mcp::gui_args(data_dir);
+        if options.headless {
+            gui_args.push("--headless".into());
+        }
+        anyhow::Ok(runbay::mcp::BridgeOptions {
+            pipe_name: pipe::pipe_name(data_dir.map(PathBuf::as_path))?,
+            gui_args,
+        })
+    };
+    if let Some(command) = command {
+        let code = client().map_or_else(
+            |e| {
+                eprintln!("RunBay: {e:#}");
+                1
+            },
+            |client| runbay::cli::run(&command, &client),
+        );
+        std::process::exit(code);
+    }
     if mcp {
         // The bridge has no window; errors go to the agent through stderr.
-        let result = pipe::pipe_name(custom_data_dir.then_some(options.data_dir.as_path()))
-            .and_then(|name| {
-                runbay::mcp::run_bridge(runbay::mcp::BridgeOptions {
-                    pipe_name: name,
-                    gui_args: {
-                        let mut args =
-                            runbay::mcp::gui_args(custom_data_dir.then_some(&options.data_dir));
-                        if options.headless {
-                            args.push("--headless".into());
-                        }
-                        args
-                    },
-                })
-            });
-        if let Err(e) = result {
+        if let Err(e) = client().and_then(runbay::mcp::run_bridge) {
             eprintln!("RunBay MCP bridge: {e:#}");
             std::process::exit(1);
         }

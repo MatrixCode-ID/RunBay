@@ -206,6 +206,18 @@ impl Host {
                 let reply = self.call(&session, &tool, args, progress, &mut file);
                 let _ = write_reply(&mut file, &reply);
             }
+            Hello::Cli { command, .. } => {
+                let mut file = reader.into_inner();
+                let result =
+                    super::cli::execute(self, &command, &mut |reply| write_reply(&mut file, reply));
+                let reply = match result {
+                    Ok(value) => Reply::Result { value },
+                    Err(e) => Reply::Error {
+                        message: format!("{e:#}"),
+                    },
+                };
+                let _ = write_reply(&mut file, &reply);
+            }
         }
     }
 

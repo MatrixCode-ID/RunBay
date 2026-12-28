@@ -49,6 +49,55 @@ pub enum Hello {
         #[serde(default)]
         progress: bool,
     },
+    /// One command of the command-line interface.
+    Cli {
+        /// Protocol version of the client.
+        protocol: u32,
+        /// What to do.
+        command: CliCommand,
+    },
+}
+
+/// A request of the command-line interface. Apps and actions are given by id or name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "camelCase")]
+pub enum CliCommand {
+    /// Lists the apps with their actions.
+    List {
+        /// Only this app.
+        #[serde(default)]
+        app: Option<String>,
+    },
+    /// Runs a saved action.
+    Run {
+        /// App id or name.
+        app: String,
+        /// Action id or name.
+        action: String,
+        /// `restart` or `parallel`, for actions that ask while their app is running.
+        #[serde(default)]
+        if_running: Option<String>,
+        /// Send the output and answer when the run ends.
+        wait: bool,
+    },
+    /// Stops the active runs of an app.
+    Stop {
+        /// App id or name.
+        app: String,
+        /// Only the runs of this action.
+        #[serde(default)]
+        action: Option<String>,
+    },
+}
+
+/// One output line for the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputText {
+    /// The text, possibly with ANSI escape sequences.
+    pub text: String,
+    /// The line came from stderr.
+    #[serde(default)]
+    pub stderr: bool,
 }
 
 impl Hello {
@@ -58,6 +107,7 @@ impl Hello {
             Hello::Activate => None,
             Hello::Session { protocol, .. }
             | Hello::Call { protocol, .. }
+            | Hello::Cli { protocol, .. }
             | Hello::Stream { protocol, .. } => Some(*protocol),
         }
     }
@@ -67,7 +117,9 @@ impl Hello {
         match self {
             Self::Activate => true,
             Self::Stream { protocol, .. } => *protocol >= 2,
-            Self::Session { protocol, .. } | Self::Call { protocol, .. } => *protocol == 1,
+            Self::Session { protocol, .. }
+            | Self::Call { protocol, .. }
+            | Self::Cli { protocol, .. } => *protocol == 1,
         }
     }
 }
@@ -93,6 +145,23 @@ pub enum Reply {
         /// The new lines.
         lines: Vec<String>,
     },
+    /// A run was started from the command line.
+    Started {
+        /// Run id.
+        run_id: String,
+        /// App name.
+        app: String,
+        /// Action name.
+        action: String,
+    },
+    /// New output of the run that the command line follows.
+    Output {
+        /// Lines that left memory before they could be sent.
+        #[serde(default)]
+        skipped: u64,
+        /// The new lines.
+        lines: Vec<OutputText>,
+    },
     /// The tool succeeded.
     Result {
         /// The tool result (JSON).
@@ -108,7 +177,7 @@ pub enum Reply {
 /// The error text for a bridge and GUI with different protocol versions.
 pub fn mismatch_error(bridge: u32) -> String {
     format!(
-        "RunBay protocol mismatch: the MCP bridge speaks version {bridge}, the running RunBay \
+        "RunBay protocol mismatch: this client speaks version {bridge}, the running RunBay \
          speaks version {PROTOCOL_VERSION}. Restart RunBay (it was probably just updated)."
     )
 }

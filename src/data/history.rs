@@ -62,6 +62,8 @@ pub enum Source {
     Ui,
     /// An MCP agent.
     Mcp,
+    /// The command-line interface.
+    Cli,
 }
 
 /// One line of `history/index.jsonl`.

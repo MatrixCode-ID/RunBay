@@ -607,7 +607,7 @@ restored only after its native frame has been initialized.
   runs from every app's `history/index.jsonl`, newest first, filterable by
   app/action/status/source. The panel reserves 400 px, including 12 px outer
   insets. App/action dropdowns share one row. Status chips (Running, Success,
-  Failed, Stopped) and source chips (Clicks, Agents) use separate rows. Each row
+  Failed, Stopped) and source chips (Clicks, Agents, Command line) use separate rows. Each row
   permits one selected chip; no selection means all, and clicking the selected
   chip clears it. Selected chips show an 18 px check. Internal indices retain
   0 = all and the existing status/source order. Selecting an entry opens its log
@@ -1106,6 +1106,7 @@ One application crate (`runbay`) with these modules:
 | `platform` | Profiles Registry adapter, tray, autostart, Windows theme detection, and monitor positions |
 | `update` | Release lookup, download, checksum verification, executable swap |
 | `ipc` | Named pipe server in the GUI instance and the versioned internal protocol |
+| `cli` | Command-line interface: argument parsing, output, exit codes, and the `runbay` command file (§15.5) |
 | `mcp` | `--mcp` bridge: MCP over stdio, tool schemas, mapping to `ipc`; confirmation, agent markers, and undo live in the GUI side |
 
 The profile service coordinates the GUI and IPC host. The host keeps its
@@ -1451,7 +1452,7 @@ Edit settings (confirmation in *Ask first*):
 - **Single-use marker**: output tabs, the editor, hidden-run tooltip rows, and
   Action History mark single-use runs with `auto_delete`. The launch snackbar
   has no Undo, and automatic deletion is silent.
-- **History**: every run records `source` (`ui` or `mcp`) and, for MCP, the
+- **History**: every run records `source` (`ui`, `mcp`, or `cli`) and, for MCP, the
   agent name; Action History can filter by source.
 - **Connection indicator**: while at least one agent is connected, the tray icon
   and the floating icon show a small dot; hovering lists the connected agents.
@@ -1462,6 +1463,46 @@ Edit settings (confirmation in *Ask first*):
   the trash is emptied on the next start. The snackbar
   shows in Full and Compact mode, and next to the floating icon in Icon mode.
 
+### 15.5 Command-line interface
+
+`RunBay.exe <command>` runs, lists, and stops saved actions from a terminal or script
+(user decision 2026-12-28). `RunBay.exe` without a command opens the window as before;
+`--data-dir` goes before the command.
+
+| Command | Purpose |
+| --- | --- |
+| `run <app> <action>` | Run an action, show its output from the first line, and exit with its result. `--if-running restart\|parallel` answers the `ask` rule, `--no-wait` prints the run id and returns at once. |
+| `list [<app>]` | Apps with the ids and names of their actions; running actions are marked. |
+| `stop <app> [<action>]` | Stop the active runs of an app or of one action, with their process trees. |
+| `install-cli [<folder>]` | Create the terminal command `runbay` (below). |
+| `--help`, `--version` | Usage and version. |
+
+- The command connects to the running RunBay through the named pipe with the hello
+  `{"type":"cli","protocol":1,"command":{…}}`, and starts RunBay first when none is
+  running, as the bridge does (last mode and position, or the tray with *Start
+  minimized*). RunBay executes the run, so the window shows it live like any other run:
+  action button, output, and Action History, with source `cli`.
+- Apps and actions are given by id or name, ignoring case. An ambiguous name is refused
+  with the matching ids. The active profile is used.
+- Command line requests are the user's own, like clicks. **MCP access** and its
+  confirmations apply to agents only. The command line can use only saved actions; it
+  cannot send scripts or change apps, actions, or settings.
+- The `whenRunning` rule applies. `reject` always refuses. `ask`, and any rule while an
+  agent's run is active, needs `--if-running`.
+- Script stdout and stderr go to the same streams of the terminal; RunBay's own messages
+  go to stderr. ANSI colors are kept in a terminal and removed from redirected output and
+  with `NO_COLOR`. Lines that leave RunBay's memory before the terminal reads them are
+  reported as skipped.
+- Exit codes of `run`: 0 for success, the script's exit code when it fails, 1 for a
+  stopped run or a failure without a code. For every command: 2 for a wrong command line,
+  125 when RunBay refused or could not do it.
+- Ctrl+C or closing the terminal ends only the command. The run continues in RunBay.
+- `RunBay.exe` is a windowed program, so terminals do not wait for it. `install-cli`
+  creates `runbay.cmd`, which waits and returns the exit code, by default in
+  `%LOCALAPPDATA%\Microsoft\WindowsApps`, a folder that Windows has on the PATH. It never
+  changes the PATH and never replaces a file of another program. Without it, a script can
+  wait by piping the output, e.g. `& RunBay.exe run my-app build | Out-Host`.
+
 ## 16. Out of scope for the first version
 
 - Windows toast notifications.
@@ -1470,8 +1511,7 @@ Edit settings (confirmation in *Ask first*):
 - Interactive input to the stdin of a running process.
 - Platforms other than Windows.
 - Syncing or importing/exporting configuration between machines.
-- MCP over HTTP and a plain command-line interface (e.g. `RunBay.exe run …`);
-  both could reuse the named pipe later.
+- MCP over HTTP; it could reuse the named pipe later.
 
 ## 17. Open questions
 

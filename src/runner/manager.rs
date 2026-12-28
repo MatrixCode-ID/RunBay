@@ -319,7 +319,7 @@ pub struct RunRequest {
     pub source: Source,
     /// Agent name for MCP requests.
     pub agent: Option<String>,
-    /// Answer to an `ask` rule or the GUI's active-agent warning.
+    /// Answer to an `ask` rule or to the warning about active agent runs.
     pub decision: Option<WhenRunning>,
     /// Applies the GUI warning's answer even if the agent run finished meanwhile.
     pub override_rule: bool,
@@ -549,7 +549,7 @@ impl RunManager {
         if !active.is_empty() {
             let infos: Vec<_> = active.iter().map(Run::info).collect();
             let agent_warning =
-                request.source == Source::Ui && infos.iter().any(|r| r.source == Source::Mcp);
+                request.source != Source::Mcp && infos.iter().any(|r| r.source == Source::Mcp);
             let step_rejects = || {
                 resolved.steps().any(|step| {
                     step.launch.action.when_running == WhenRunning::Reject

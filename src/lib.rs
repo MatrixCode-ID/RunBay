@@ -6,6 +6,7 @@
 
 pub mod agents;
 pub mod ansi;
+pub mod cli;
 pub mod data;
 pub mod ipc;
 pub mod logging;

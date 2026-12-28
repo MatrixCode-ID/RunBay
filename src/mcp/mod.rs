@@ -24,7 +24,7 @@ use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
 };
 
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(10);
 const RESTART_ERROR: &str = "RunBay restarted; retry the call";
 
 /// Options used to locate or start the GUI.
@@ -41,6 +41,13 @@ struct Bridge {
 }
 impl Bridge {
     fn start_gui(&self, deadline: Instant) -> Result<File> {
+        self.options.start_gui(deadline)
+    }
+}
+
+impl BridgeOptions {
+    /// Starts the GUI and connects to it; shared with the command-line interface.
+    pub(crate) fn start_gui(&self, deadline: Instant) -> Result<File> {
         let mut exe = std::env::current_exe()?;
         if exe
             .extension()
@@ -51,13 +58,16 @@ impl Bridge {
                 exe = replacement;
             }
         }
-        // The GUI must not inherit the agent's stdio pipes.
+        // The GUI must not inherit the stdio of the agent or terminal.
         for std in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             set_not_inheritable(std);
         }
+        // Do not keep the folder of the agent or terminal in use.
+        let folder = exe.parent().context("RunBay has no folder")?;
         let spawn = |flags| {
             Command::new(&exe)
-                .args(&self.options.gui_args)
+                .current_dir(folder)
+                .args(&self.gui_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -70,9 +80,7 @@ impl Bridge {
             .or_else(|_| spawn(base))
             .context("cannot start RunBay")?;
         while Instant::now() < deadline {
-            if let Some(pipe) =
-                pipe::connect(&self.options.pipe_name, pipe::remaining_ms(deadline))?
-            {
+            if let Some(pipe) = pipe::connect(&self.pipe_name, pipe::remaining_ms(deadline))? {
                 return Ok(pipe);
             }
             std::thread::sleep(

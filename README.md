@@ -150,6 +150,34 @@ an action. **Settings > Agents > MCP access** applies globally. App and profile
 removal always require GUI confirmation. Runs started by agents are marked in
 the window, and supported changes offer Undo in the active profile.
 
+## Use from a terminal
+
+Run your saved actions from PowerShell, Command Prompt, or a script. Set up the
+`runbay` command once:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\RunBay\RunBay.exe" install-cli
+```
+
+Then:
+
+```powershell
+runbay list                        # apps and their actions
+runbay run "My App" Build          # run and show the output
+runbay run my-app run --no-wait    # start and return at once
+runbay stop my-app                 # stop what is running
+```
+
+RunBay does the work: the action shows as running in the window, with its output and an
+Action History entry. If RunBay is not running, the command starts it first. `run` exits
+with 0 on success and with the script's exit code when it fails, so it fits in scripts.
+Ctrl+C only stops watching; use `runbay stop` to end the run.
+
+When the app is already running and the action asks what to do, add
+`--if-running restart` or `--if-running parallel`. See `runbay --help` for everything.
+Run `install-cli` again after moving `RunBay.exe`; delete `runbay.cmd` from
+`%LOCALAPPDATA%\Microsoft\WindowsApps` to remove the command.
+
 ## Development
 
 Maintainers with access to the private repository run `scripts\setup-workspace.cmd`
@@ -169,7 +197,7 @@ Use `git push` or `git push private work-bench` for development. Publish only
 - Windows 10/11, Rust stable (edition 2024), and the MSVC build tools with the
   Windows SDK.
 - `cargo test` runs unit tests and integration tests with real PowerShell
-  scripts, the MCP bridge against a headless instance, and the updater against a
+  scripts, the MCP bridge and the command line against headless instances, and the updater against a
   local HTTP server.
 - For MCP changes, run the complete `tests/mcp.rs` suite through RunBay. It
   checks both legacy and inline-metadata clients, compares the live and cached

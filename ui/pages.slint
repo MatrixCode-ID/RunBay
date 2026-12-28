@@ -2106,7 +2106,7 @@ export component HistoryFlyout inherits Rectangle {
         HorizontalLayout {
             spacing: 6px;
             alignment: start;
-            for title[index] in ["Clicks", "Agents"]: FilterChip {
+            for title[index] in ["Clicks", "Agents", "Command line"]: FilterChip {
                 text: title;
                 selected: root.source-filter == index + 1;
                 clicked => {
